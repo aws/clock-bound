@@ -52,7 +52,7 @@
 //! on an instance in `aws-cn`:
 //!
 //! ```text
-//! pool-test --partition-resolver time.amazonaws.cn
+//! test-daemon-component pool --partition-resolver time.amazonaws.cn
 //! ```
 
 use std::collections::{HashMap, HashSet};
@@ -74,7 +74,6 @@ use clock_bound::daemon::receiver_stream::{ReceiverStream, RoutableEvent};
 use clock_bound::daemon::selected_clock::SelectedClockSource;
 use clock_bound::daemon::source_mutator::SourceMutator;
 
-use clap::Parser;
 use rand::{RngCore, rng};
 use tokio::sync::{mpsc, watch};
 use tracing_subscriber::EnvFilter;
@@ -99,9 +98,9 @@ const EXPECTED_SINGLE_HOST_SOURCES: usize = 1;
 /// before declaring the test successful.
 const MIN_RESPONSES_PER_SOURCE: usize = 2;
 
-/// Command-line options for the pool test binary.
-#[derive(Debug, Parser)]
-struct Args {
+/// Command-line options for the pool test.
+#[derive(Debug, clap::Args)]
+pub struct Args {
     /// Run the IPv6 source test.
     ///
     /// Use on hosts with working IPv6 connectivity
@@ -117,10 +116,12 @@ struct Args {
     partition_resolver: Option<String>,
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() {
-    let args = Args::parse();
-
+/// Run the DNS pool tests selected by `args`.
+///
+/// # Panics
+///
+/// Panics if any check fails, or if the pool doesn't fill within the timeout.
+pub async fn run(args: Args) {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .init();

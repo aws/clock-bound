@@ -1,0 +1,143 @@
+name: Daemon Component Tests
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run cargo build
+        run: cargo build --bin test-daemon-component --release
+
+      - name: Upload test-daemon-component artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-daemon-component
+          path: target/release/test-daemon-component
+
+  amazon_time_sync_tests:
+    name: Amazon Time Sync Tests
+    needs: build
+    runs-on:
+      - codebuild-${{ vars.PHC_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+        buildspec-override:true
+
+    steps:
+      - name: Download test-daemon-component artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: test-daemon-component
+
+      - run: ls
+      - run: echo "Change permissions of artifact."
+      - run: chmod 755 test-daemon-component
+      - run: echo "Run Amazon Time Sync test!"
+      - run: ./test-daemon-component amazon-time-sync
+
+  ntp_source_tests:
+    name: NTP Source tests
+    needs: build
+    runs-on:
+      - codebuild-${{ vars.PHC_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+        buildspec-override:true
+
+    steps:
+      - name: Download test-daemon-component artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: test-daemon-component
+
+      - run: ls
+      - run: echo "Change permissions of artifact."
+      - run: chmod 755 test-daemon-component
+      - run: echo "Run ntp source test!"
+      - run: ./test-daemon-component ntp-source
+
+  pool_tests:
+    name: Pool tests
+    needs: build
+    # partition resolver requires imds
+    runs-on:
+      - codebuild-${{ vars.PHC_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+        buildspec-override:true
+
+    steps:
+      - name: Download test-daemon-component artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: test-daemon-component
+
+      - run: echo "Change permissions of artifact."
+      - run: chmod 755 test-daemon-component
+      - run: echo "Run DNS pool test!"
+      - run: ./test-daemon-component pool --partition-resolver time.aws.com
+
+  phc_tests:
+    name: PHC Tests
+    needs: build
+    runs-on:
+      - codebuild-${{ vars.PHC_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+        buildspec-override:true
+
+    steps:
+      - name: Download test-daemon-component artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: test-daemon-component
+
+      - run: echo "Getting details about the host environment."
+      - run: whoami
+      - run: cat /etc/os-release
+      - run: uname -a
+      - run: lsmod
+      - run: ls -al /dev/
+      - run: ip addr
+
+      - run: echo "Validating that the host has an ENA driver installed."
+      - run: lsmod | grep ena
+
+      - run: echo "Validating that the host has a PTP device."
+      - run: ls -al /dev/ptp*
+
+      - run: echo "Changing permissions of PTP devices to be readable by all."
+      - run: sudo chmod a+r /dev/ptp*
+      - run: ls -al /dev/ptp*
+
+      - run: echo "Changing permissions of the test artifact to be executable."
+      - run: chmod a+x test-daemon-component
+
+      - run: echo "Running the PHC test!"
+      - run: ./test-daemon-component phc
+
+  vmclock_tests:
+    name: VMClock Tests
+    needs: build
+    runs-on:
+      - codebuild-${{ vars.PHC_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+        buildspec-override:true
+
+    steps:
+      - name: Download test-daemon-component artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: test-daemon-component
+
+      - run: ls
+      - run: echo "Change permissions of artifact."
+      - run: chmod 755 test-daemon-component
+      - run: echo "Run vmclock test!"
+      - run: ./test-daemon-component vmclock

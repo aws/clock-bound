@@ -30,8 +30,12 @@ use vmclock::{VMClockContent, write_vmclock_content};
 /// On instances that aren't able to connect to the Amazon Time Sync endpoint the runner will run infinitely.
 const TIMEOUT_SECS: u64 = 8; // Should yield 3 or more polls
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() {
+/// Run the Amazon Time Sync test.
+///
+/// # Panics
+///
+/// Panics if any check fails, or if the Amazon Time Sync endpoint can't be reached.
+pub async fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .init();

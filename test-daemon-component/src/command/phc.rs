@@ -14,8 +14,12 @@ use rand::{RngCore, rng};
 use tokio::time::{Duration, timeout};
 use tracing_subscriber::EnvFilter;
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() {
+/// Run the PHC test.
+///
+/// # Panics
+///
+/// Panics if any check fails, or if PHC events stop arriving.
+pub async fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .init();

@@ -14,8 +14,8 @@ use std::sync::Arc;
 use tokio::time::Duration;
 use tracing_subscriber::EnvFilter;
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() {
+/// Run the VMClock test.
+pub async fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .init();

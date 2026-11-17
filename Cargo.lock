@@ -18,17 +18,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "amazon-time-sync"
-version = "3.0.0-rc.0"
-dependencies = [
- "clock-bound",
- "rand 0.9.5",
- "tempfile",
- "tokio",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "android_system_properties"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -313,17 +302,6 @@ dependencies = [
  "chrono",
  "clap",
  "clock-bound",
-]
-
-[[package]]
-name = "clock-bound-adjust-clock-test"
-version = "3.0.0-rc.0"
-dependencies = [
- "clock-bound",
- "rstest 0.26.1",
- "tokio",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -1346,18 +1324,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ntp-source"
-version = "3.0.0-rc.0"
-dependencies = [
- "clap",
- "clock-bound",
- "md5",
- "rand 0.9.5",
- "tokio",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1454,18 +1420,6 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
-
-[[package]]
-name = "phc"
-version = "3.0.0-rc.0"
-dependencies = [
- "clock-bound",
- "rand 0.9.5",
- "tokio",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
-]
 
 [[package]]
 name = "pin-project-lite"
@@ -2014,6 +1968,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f50febec83f5ee1df3015341d8bd429f2d1cc62bcba7ea2076759d315084683"
 
 [[package]]
+name = "test-daemon-component"
+version = "3.0.0-rc.0"
+dependencies = [
+ "clap",
+ "clock-bound",
+ "md5",
+ "rand 0.9.5",
+ "rstest 0.26.1",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "test-log"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2408,16 +2378,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "vmclock"
-version = "3.0.0-rc.0"
-dependencies = [
- "clock-bound",
- "rand 0.9.5",
- "tokio",
- "tracing-subscriber",
-]
 
 [[package]]
 name = "vmclock-updater"

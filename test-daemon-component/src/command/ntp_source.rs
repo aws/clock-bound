@@ -21,8 +21,12 @@ use tracing_subscriber::EnvFilter;
 /// Time out for waiting on source polling task to produce an NTP event
 const TIMEOUT_SECS: u64 = 48; // Should yield 3 or more polls
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() {
+/// Run the NTP source test.
+///
+/// # Panics
+///
+/// Panics if any check fails, or if the NTP server can't be reached.
+pub async fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .init();

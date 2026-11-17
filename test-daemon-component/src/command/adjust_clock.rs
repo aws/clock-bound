@@ -83,8 +83,12 @@
 #![allow(clippy::doc_comment_double_space_linebreaks, reason = "hooray ascii")]
 use clock_bound::daemon::time::{Duration, Instant, tsc::Skew};
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() {
+/// Run the clock adjustment test.
+///
+/// # Panics
+///
+/// Always panics: the test is not implemented yet.
+pub async fn run() {
     tracing_subscriber::fmt().init();
     todo!("implement me");
 }
