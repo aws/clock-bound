@@ -1,0 +1,169 @@
+name: System Tests
+permissions:
+  contents: read
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Build test-system binary
+        run: cargo build --bin test-system --release
+      - name: Build clockbound binary
+        run: cargo build --bin clockbound --features daemon --release
+      - name: Upload test-system artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-system
+          path: target/release/test-system
+      - name: Upload clockbound artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: clockbound
+          path: target/release/clockbound
+
+  configuration_tests:
+    name: Configuration Tests
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download test-system artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: test-system
+      - name: Download clockbound artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: clockbound
+      - run: echo "Change permissions of artifacts."
+      - run: chmod 755 test-system clockbound
+      - run: echo "Run configuration test!"
+      - run: ./test-system configuration --clockbound ./clockbound
+
+  cbctl_sources_tests:
+    name: cbctl_sources_tests
+    needs: build
+    runs-on:
+      - codebuild-${{ vars.SYSTEM_TEST_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Download test-system artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: test-system
+      - name: Download clockbound artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: clockbound
+      - run: chmod +x test-system clockbound
+      - run: ./test-system cbctl-sources --help
+
+  cbctl_waitsync_tests:
+    name: cbctl_waitsync_tests
+    needs: build
+    runs-on:
+      - codebuild-${{ vars.SYSTEM_TEST_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Download test-system artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: test-system
+      - name: Download clockbound artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: clockbound
+      - run: chmod +x test-system clockbound
+      - run: ./test-system cbctl-waitsync --help
+
+  cbctl_status_tests:
+    name: cbctl_status_tests
+    needs: build
+    runs-on:
+      - codebuild-${{ vars.SYSTEM_TEST_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Download test-system artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: test-system
+      - name: Download clockbound artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: clockbound
+      - run: chmod +x test-system clockbound
+      - run: ./test-system cbctl-status --help
+
+  system_clock_tests:
+    name: system_clock_tests
+    needs: build
+    runs-on:
+      - codebuild-${{ vars.SYSTEM_TEST_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Download test-system artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: test-system
+      - name: Download clockbound artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: clockbound
+      - run: chmod +x test-system clockbound
+      - run: ./test-system system-clock --help
+
+  client_v2_tests:
+    name: client_v2_tests
+    needs: build
+    runs-on:
+      - codebuild-${{ vars.SYSTEM_TEST_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Download test-system artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: test-system
+      - name: Download clockbound artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: clockbound
+      - run: chmod +x test-system clockbound
+      - run: ./test-system v2-client --help
+
+  client_v3_tests:
+    name: client_v3_tests
+    needs: build
+    runs-on:
+      - codebuild-${{ vars.SYSTEM_TEST_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Download test-system artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: test-system
+      - name: Download clockbound artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: clockbound
+      - run: chmod +x test-system clockbound
+      - run: ./test-system v3-client --help
+
+  log_schema_tests:
+    name: log_schema_tests
+    needs: build
+    runs-on:
+      - codebuild-${{ vars.SYSTEM_TEST_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Download test-system artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: test-system
+      - name: Download clockbound artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: clockbound
+      - run: chmod +x test-system clockbound
+      - run: ./test-system log-schema --help

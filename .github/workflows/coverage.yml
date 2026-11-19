@@ -27,8 +27,11 @@ jobs:
         with:
           tool: cargo-llvm-cov,nextest
 
+      # floats_keep_the_emitters_spelling_not_a_neighbour assumes serde_json's default (inexact) float
+      # parsing. Building the whole workspace enables serde_json/float_roundtrip via test-system's
+      # jsonschema dependency, so the test is skipped here. It still runs under `cargo make`.
       - name: Generate coverage report
-        run: cargo llvm-cov --all-features --cobertura --output-path coverage.cobertura.xml nextest
+        run: cargo llvm-cov --all-features --cobertura --output-path coverage.cobertura.xml nextest -E 'not test(floats_keep_the_emitters_spelling_not_a_neighbour)'
 
       - name: Upload coverage artifact
         uses: actions/upload-artifact@v4

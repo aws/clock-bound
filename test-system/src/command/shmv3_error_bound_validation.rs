@@ -1,7 +1,7 @@
 //! CI Integration Test: ClockBound SHM Error Bound Validation
 //!
-//! Validates that `CLOCK_REALTIME` (disciplined by chrony in our CI environment) falls within
-//! the error bounds advertised by ClockBound via shared memory.
+//! Validates that the error bounds ClockBound advertises via `SHMv3` are correct, using
+//! `CLOCK_REALTIME` (disciplined by chrony in our CI environment) as the proxy for true time.
 //!
 //! ClockBound is compiled with the `test-side-by-side` feature so it does NOT modify
 //! the system clock. Chrony continues to discipline `CLOCK_REALTIME` independently.
@@ -15,7 +15,6 @@ mod types;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use clap::Parser;
 use clock_bound::Client;
 use nix::time::{ClockId, clock_gettime};
 
@@ -27,12 +26,8 @@ use types::{BoundCheck, RawSample};
 const WARMUP_SECS: u64 = 10;
 
 /// Command-line arguments for the validation test.
-#[derive(Debug, Parser)]
-#[command(
-    name = "shmv3-error-bound-validation",
-    about = "Validate ClockBound SHM bounds vs system clock"
-)]
-struct Args {
+#[derive(Debug, clap::Args)]
+pub struct Args {
     /// Duration of the sampling loop in seconds (excludes warmup).
     #[clap(long)]
     sampling_loop_duration: u64,
@@ -146,9 +141,10 @@ fn validate(samples: &[RawSample], shm_errors: u64) -> ValidationReport {
     ValidationReport::from_checks(checks, shm_errors)
 }
 
-fn main() {
-    let args = Args::parse();
-
+/// Run the SHM error bound validation against a running ClockBound daemon.
+///
+/// Exits the process with status 1 if the validation fails.
+pub fn run(args: &Args) {
     println!("=== ClockBound SHM Error Bound Validation ===");
     println!("Sampling loop duration: {}s", args.sampling_loop_duration);
     println!("Warmup period: {}s", args.warmup_secs);

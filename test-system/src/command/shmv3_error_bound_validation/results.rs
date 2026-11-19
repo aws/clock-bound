@@ -6,7 +6,7 @@ use std::fs;
 
 use serde::Serialize;
 
-use crate::types::BoundCheck;
+use super::types::BoundCheck;
 
 /// Overall test result.
 ///

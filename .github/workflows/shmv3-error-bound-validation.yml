@@ -14,7 +14,7 @@ on:
 
 jobs:
   build:
-    name: Build shmv3-error-bound-validation + clockbound
+    name: Build test-system + clockbound
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -23,17 +23,17 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Build shmv3-error-bound-validation binary
-        run: cargo build --bin shmv3-error-bound-validation --release
+      - name: Build test-system binary
+        run: cargo build --bin test-system --release
 
       - name: Build clockbound binary
         run: cargo build --bin clockbound --features "daemon,test-side-by-side" --release
 
-      - name: Upload shmv3-error-bound-validation artifact
+      - name: Upload test-system artifact
         uses: actions/upload-artifact@v4
         with:
-          name: shmv3-error-bound-validation
-          path: target/release/shmv3-error-bound-validation
+          name: test-system
+          path: target/release/test-system
 
       - name: Upload clockbound artifact
         uses: actions/upload-artifact@v4
@@ -57,10 +57,10 @@ jobs:
           echo "dir=$LOG_DIR" >> "$GITHUB_OUTPUT"
           mkdir -p "$LOG_DIR"
 
-      - name: Download shmv3-error-bound-validation artifact
+      - name: Download test-system artifact
         uses: actions/download-artifact@v4
         with:
-          name: shmv3-error-bound-validation
+          name: test-system
 
       - name: Download clockbound artifact
         uses: actions/download-artifact@v4
@@ -69,7 +69,7 @@ jobs:
 
       - name: Set permissions
         run: |
-          chmod 755 shmv3-error-bound-validation
+          chmod 755 test-system
           chmod 755 clockbound
 
       - name: Verify chrony
@@ -115,7 +115,7 @@ jobs:
 
       - name: Run SHM validation test
         run: |
-          ./shmv3-error-bound-validation \
+          ./test-system shmv3-error-bound-validation \
             --sampling-loop-duration 300 \
             --warmup-secs 10 \
             --sample-interval-ms 250 \

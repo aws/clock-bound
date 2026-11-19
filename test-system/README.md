@@ -1,0 +1,208 @@
+# test-system
+
+Tests that run against a ClockBound daemon from the outside, through its client and
+system interfaces: the shared memory segment, the client API, the daemon's command
+line, and the system clock.
+
+Every test is a subcommand of a single `test-system` binary. The logic for each one
+lives in `src/command/<name>.rs`.
+
+This crate intentionally does not depend on the `daemon` feature of `clock-bound`.
+It tests the `clockbound` binary from a customer's point of view, so it uses only
+what a customer has: the client API, the command line, and the files the daemon
+writes. Values the tests expect, such as log file names, are written out in the
+tests rather than imported from the daemon's code.
+
+| Subcommand | What it tests | Run in CI |
+|---|---|---|
+| [`shmv3-error-bound-validation`](#shmv3-error-bound-validation) | The error bounds ClockBound advertises in SHMv3 contain true time, checked against an NTP-disciplined `CLOCK_REALTIME` | yes |
+| [`configuration`](#configuration) | The daemon's configuration handling | yes |
+| [`v2-client`](#v2-client) | The ClockBound 2.x client API names still compile and work | compile check only |
+| `cbctl-sources` | The `cbctl sources` command | placeholder |
+| `cbctl-status` | The `cbctl status` command | placeholder |
+| `cbctl-waitsync` | The `cbctl waitsync` command | placeholder |
+| `log-schema` | The daemon's log files match their schema | placeholder |
+| `system-clock` | How the daemon interacts with the system clock | placeholder |
+| `v3-client` | The ClockBound 3.x client API | placeholder |
+
+## Running in CI
+
+This runs with a reserved fleet dedicated for system tests. This is to workaround the fact that
+managed fleets from codebuild can run on AL2 images, which causes GLIBC breakages with modern
+github versions. This means that an upcoming CR will add a convention to allow for safe
+testing of clockbound daemons.
+
+## Building with Cargo
+
+Run the following command to build the test binary.
+
+```sh
+cargo build --release -p test-system
+```
+
+The build artifact is `./target/release/test-system`. List the subcommands with:
+
+```sh
+./target/release/test-system --help
+```
+
+## shmv3-error-bound-validation
+
+Validates that the clock error bounds ClockBound publishes in its SHMv3 shared memory
+segment are correct, meaning they contain true time.
+
+The test needs an independent estimate of true time to check the bounds against. It
+uses `CLOCK_REALTIME`, kept in sync by a separate NTP client (chrony is a proxy for that
+in CI). ClockBound is compiled with the `test-side-by-side` feature, so it does NOT
+modify the system clock. That keeps `CLOCK_REALTIME` independent of the daemon
+under test. The test passes if `CLOCK_REALTIME` always falls within the advertised bounds.
+
+Caveat: This test should be thought as something more akin to a smoke test. It only
+catches if failures if a bug is introduced that egregiously breaks the ClockState component.
+Higher fidelity tests are caught with a combination of the ff-tester as well as long running
+stability tests.
+
+### How it works
+
+The test reads the ClockBound SHM before and after reading CLOCK_REALTIME, producing a
+pair of bound windows that bracket the realtime measurement. The primary assertion is:
+
+```
+before.earliest <= CLOCK_REALTIME <= after.latest
+```
+
+### Prerequisites
+
+- An EC2 instance with access to the link-local NTP source (`169.254.169.123`)
+- An NTP client (e.g., chrony) running and synchronized
+- ClockBound daemon running (built with `daemon,test-side-by-side` features)
+
+### Building
+
+```sh
+# Build the test binary
+cargo build --release -p test-system
+
+# Build clockbound with side-by-side mode
+cargo build --bin clockbound --features "daemon,test-side-by-side" --release
+```
+
+### Running
+
+```sh
+# Start clockbound
+sudo ./target/release/clockbound &
+
+# Run the test (5 minute measurement, 10s warmup)
+./target/release/test-system shmv3-error-bound-validation \
+  --sampling-loop-duration 300 \
+  --warmup-secs 10
+```
+
+### Output
+
+The test produces:
+
+- A JSON artifact with all individual bound checks and aggregate results
+- A human-readable summary printed to stdout
+- Exit code 0 on pass, 1 on failure
+
+### Failure modes
+
+| Outcome | Condition |
+|---------|-----------|
+| `Passed` | All combined assertions held |
+| `NoSamplesCollected` | No valid samples were collected (SHM not responding) |
+| `CombinedBoundAssertionFailure` | Realtime escaped the combined bound window |
+| `ClockStateInvalid` | >10% of samples had invalid clock state (Unknown/Disrupted) |
+
+## configuration
+
+Starts the `clockbound` daemon against configurations it writes to a temporary
+directory, and asserts on what the daemon does: that a rejected configuration reaches
+stderr rendered rather than escaped and stops startup with exit code 2; that an
+accepted one produces the stream files it asked for and no others; and that `-v` makes
+debug records visible where the default level does not.
+
+Each case runs as its own test and the run reports every case, so one failure does not
+hide the others. The usual test-harness flags (a name filter, `--list`,
+`--test-threads`) work after `configuration`.
+
+### Prerequisites
+
+None.
+
+### Running
+
+```sh
+cargo build --release -p test-system
+cargo build --release --bin clockbound --features daemon
+```
+
+The build artifacts should show up at
+
+```
+./target/release/test-system
+./target/release/clockbound
+```
+
+You can run the command like below, and the output should look similar:
+
+```
+➜  ./target/release/test-system configuration --clockbound ./target/release/clockbound
+
+running 10 tests
+test missing_file_is_reported_on_stderr                 ... ok
+test invalid_syntax_points_at_the_offending_line        ... ok
+test every_semantic_violation_is_listed                 ... ok
+test only_the_enabled_stream_is_written                 ... ok
+test no_stream_enabled_writes_no_stream_files           ... ok
+test every_stream_enabled_writes_them_all               ... ok
+test verbose_makes_debug_records_visible                ... ok
+test debug_records_are_hidden_without_verbose           ... ok
+test checking_a_valid_configuration_reports_it_valid    ... ok
+test checking_a_bad_configuration_reports_the_violation ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.52s
+
+```
+
+Pass `--clockbound <path>` to run against a daemon binary built elsewhere.
+
+## v2-client
+
+Uses the ClockBound 2.x client API names from `clock_bound::client`
+(`ClockBoundClient`, `ClockBoundError`, `ClockBoundErrorKind`, `ClockBoundNowResult`,
+`CLOCKBOUND_SHM_DEFAULT_PATH`, `VMCLOCK_SHM_DEFAULT_PATH`). It is the Rust client
+example as it was before the example moved to the crate-root names.
+
+Its main purpose is a compile check: `test-system` is a workspace member, so
+`cargo build` and `cargo make` fail if a change to the `clock-bound` crate breaks code
+written against the 2.x API. Do not migrate it to the new names. For an example of the
+current API, see [`examples/client/rust`](../examples/client/rust/).
+
+### Prerequisites
+
+To run the program (not just build it), the ClockBound daemon must be running and the
+VMClock kernel driver must be available.
+
+See the [ClockBound daemon documentation](../docs/clockbound-daemon.md) for details on
+how to get the ClockBound daemon running.
+
+See the [VMClock documentation](../docs/clockbound-daemon.md#vmclock) for how to get the
+VMClock kernel driver installed.
+
+### Running
+
+```sh
+cd target/release/
+./test-system v2-client
+```
+
+The output should look something like the following:
+
+```sh
+$ ./test-system v2-client
+When clockbound_now was called true time was somewhere within 1709840040.474890494 and 1709840040.475674190 seconds since Jan 1 1970. The clock status is Synchronized.
+It took 8.158869083999999 seconds to call clock bound 100000000 times (12256600 tps)
+```

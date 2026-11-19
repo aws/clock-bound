@@ -1,0 +1,27 @@
+[package]
+name = "test-system"
+description = "Tests that run against a ClockBound daemon through its client and system interfaces."
+license = "Apache-2.0"
+publish = false
+authors.workspace = true
+categories.workspace = true
+edition.workspace = true
+exclude.workspace = true
+keywords.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+clock-bound = { path = "../clock-bound" }
+clap = { version = "4", features = ["derive"] }
+indoc = "2"
+nix = { version = "0.26", features = ["feature", "time"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0.145"
+tempfile = "3"
+libtest-mimic = "0.8"
+jsonschema = { version = "0.61", default-features = false }
+regex = "1"
+
+[dev-dependencies]
+errno = { version = "0.3.0", default-features = false }

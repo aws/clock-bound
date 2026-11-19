@@ -3,13 +3,13 @@
 //! These flex daemon's command-line surface, how a rejected configuration reaches
 //! the user, the log level, and which stream files a configuration produces.
 //!
-//! Every case runs in order and asserts as it goes, so the first failure stops the
-//! run and names itself. None of them needs privileges, since the configuration is
-//! read before any hardware is touched.
+//! Each case is a [`libtest_mimic`] trial, so the run accepts the usual test-harness
+//! flags (a name filter, `--list`, `--test-threads`, ...) and reports every case
+//! rather than stopping at the first failure. None of them needs privileges, since
+//! the configuration is read before any hardware is touched.
 
-use clap::Parser;
-use clock_bound::daemon::logging::StructuredLog;
 use indoc::indoc;
+use libtest_mimic::{Arguments, Trial};
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -21,30 +21,30 @@ const DEADLINE: Duration = Duration::from_secs(10);
 
 /// Every configurable log stream: the `[logging.<key>]` table that turns it on and
 /// the file it writes. Add a stream here so the cases below cover it.
+///
+/// The file names are written out rather than taken from the daemon's code, because
+/// they are what a customer sees on disk. A rename in the daemon fails this test.
 const STREAMS: &[(&str, &str)] = &[
-    ("ffevents", StructuredLog::FFEvents.file_name()),
-    (
-        "synchronization",
-        StructuredLog::Synchronization.file_name(),
-    ),
+    ("ffevents", "ffevents.log"),
+    ("synchronization", "synchronization.log"),
 ];
 
 /// Command-line arguments for the configuration test.
-#[derive(Debug, Parser)]
-#[command(
-    name = "clock-bound-configuration-test",
-    about = "Validate ClockBound daemon configuration handling"
-)]
-struct Args {
+#[derive(Debug, Clone, clap::Args)]
+pub struct Args {
     /// Path to the clockbound binary under test.
     #[clap(long, default_value = "target/release/clockbound")]
     clockbound: PathBuf,
+
+    /// Test-harness options: a name filter, `--list`, `--test-threads`, and so on.
+    #[command(flatten)]
+    harness: Arguments,
 }
 
 /// A case, given the daemon to drive. Asserts, so it returns or it panics.
 type Case = fn(&Path);
 
-/// Every case, run in order.
+/// Every case, one trial each.
 const CASES: &[(&str, Case)] = &[
     (
         "missing_file_is_reported_on_stderr",
@@ -88,9 +88,14 @@ const CASES: &[(&str, Case)] = &[
     ),
 ];
 
-fn main() {
-    let args = Args::parse();
-
+/// Run every configuration case against the `clockbound` binary in `args`.
+///
+/// Cases run one at a time unless `--test-threads` says otherwise, since each one
+/// starts its own daemon.
+///
+/// Exits the process with status 1 if the binary is missing, and with status 101
+/// if any case fails.
+pub fn run(args: &Args) {
     if !args.clockbound.is_file() {
         eprintln!(
             "{} is not a file. Build it with `cargo build --release --bin clockbound --features daemon`.",
@@ -99,13 +104,21 @@ fn main() {
         std::process::exit(1);
     }
 
-    // Named before it runs, so an assertion that stops the run says which case it
-    // came from.
-    for (name, case) in CASES {
-        println!("running {name}");
-        case(&args.clockbound);
-    }
-    println!("\n{} cases passed", CASES.len());
+    let mut harness = args.harness.clone();
+    harness.test_threads.get_or_insert(1);
+
+    let trials = CASES
+        .iter()
+        .map(|&(name, case)| {
+            let clockbound = args.clockbound.clone();
+            Trial::test(name, move || {
+                case(&clockbound);
+                Ok(())
+            })
+        })
+        .collect();
+
+    libtest_mimic::run(&harness, trials).exit_if_failed();
 }
 
 /// Write `contents` to a new file in `dir` and return its path.

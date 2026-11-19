@@ -21,7 +21,10 @@ use clock_bound::client::{
 use nix::sys::time::TimeSpec;
 use std::process;
 
-fn main() {
+/// Read the clock through the 2.x client API names, then time 100 million reads.
+///
+/// Exits the process with status 1 if the client can't be created or read.
+pub fn run() {
     let mut clockbound = match ClockBoundClient::new_with_paths(
         CLOCKBOUND_SHM_DEFAULT_PATH,
         VMCLOCK_SHM_DEFAULT_PATH,

@@ -1,0 +1,36 @@
+//! Subcommands of the `test-system` binary, one module per test.
+
+use clap::Subcommand;
+
+pub mod cbctl_sources;
+pub mod cbctl_status;
+pub mod cbctl_waitsync;
+pub mod configuration;
+pub mod log_schema;
+pub mod shmv3_error_bound_validation;
+pub mod system_clock;
+pub mod v2_client;
+pub mod v3_client;
+
+/// Every test this binary can run.
+#[derive(Debug, Subcommand)]
+pub enum Commands {
+    /// Test the `cbctl sources` command. Not implemented yet.
+    CbctlSources(cbctl_sources::Args),
+    /// Test the `cbctl status` command. Not implemented yet.
+    CbctlStatus(cbctl_status::Args),
+    /// Test the `cbctl waitsync` command. Not implemented yet.
+    CbctlWaitsync(cbctl_waitsync::Args),
+    /// Validate ClockBound daemon configuration handling.
+    Configuration(configuration::Args),
+    /// Validate the daemon's log files against their schema. Not implemented yet.
+    LogSchema(log_schema::Args),
+    /// Validate ClockBound SHM bounds vs system clock.
+    Shmv3ErrorBoundValidation(shmv3_error_bound_validation::Args),
+    /// Test how the daemon interacts with the system clock. Not implemented yet.
+    SystemClock(system_clock::Args),
+    /// Read the clock through the ClockBound 2.x client API names.
+    V2Client,
+    /// Test the ClockBound 3.x client API. Not implemented yet.
+    V3Client(v3_client::Args),
+}
