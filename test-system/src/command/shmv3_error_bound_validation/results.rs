@@ -5,6 +5,7 @@
 use std::fs;
 
 use serde::Serialize;
+use tracing::{info, warn};
 
 use super::types::BoundCheck;
 
@@ -102,44 +103,26 @@ impl ValidationReport {
         match serde_json::to_string_pretty(self) {
             Ok(json) => {
                 if let Err(e) = fs::write(path, &json) {
-                    eprintln!("WARNING: Failed to write results to '{path}': {e}");
+                    warn!(path, error = ?e, "failed to write results");
                 } else {
-                    println!("Results written to: {path}");
+                    info!(path, "results written");
                 }
             }
-            Err(e) => eprintln!("WARNING: Failed to serialize results: {e}"),
+            Err(e) => warn!(error = ?e, "failed to serialize results"),
         }
     }
 
     pub fn print_summary(&self) {
-        println!();
-        println!("=== Result Summary ===");
-        println!("{:<35} {}", "Total samples:", self.total_samples);
-        println!("{:<35} {}", "SHM read errors:", self.shm_errors);
-        println!(
-            "{:<35} {}",
-            "Successful combined assertions:", self.successful_combined_assertions
+        info!(
+            total_samples = self.total_samples,
+            shm_errors = self.shm_errors,
+            successful_combined_assertions = self.successful_combined_assertions,
+            total_failed_assertions = self.total_failed_assertions,
+            failed_clockstate_assertions = self.failed_clockstate_assertions,
+            failed_combined_bound_assertions = self.failed_combined_bound_assertions,
+            failed_before_bound_assertions = self.failed_before_bound_assertions,
+            failed_after_bound_assertions = self.failed_after_bound_assertions,
+            "result summary"
         );
-        println!(
-            "{:<35} {}",
-            "Total failed assertions:", self.total_failed_assertions
-        );
-        println!(
-            "  {:<33} {}",
-            "Failed clock state:", self.failed_clockstate_assertions
-        );
-        println!(
-            "  {:<33} {}",
-            "Failed combined bound:", self.failed_combined_bound_assertions
-        );
-        println!(
-            "  {:<33} {}",
-            "Failed before bound:", self.failed_before_bound_assertions
-        );
-        println!(
-            "  {:<33} {}",
-            "Failed after bound:", self.failed_after_bound_assertions
-        );
-        println!();
     }
 }

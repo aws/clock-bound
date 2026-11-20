@@ -12,16 +12,23 @@ repository.workspace = true
 version.workspace = true
 
 [dependencies]
+anyhow = "1"
 clock-bound = { path = "../clock-bound" }
 clap = { version = "4", features = ["derive"] }
 indoc = "2"
-nix = { version = "0.26", features = ["feature", "time"] }
+nix = { version = "0.26", features = ["feature", "time", "signal"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.145"
 tempfile = "3"
 libtest-mimic = "0.8"
 jsonschema = { version = "0.61", default-features = false }
 regex = "1"
+tokio = { version = "1", features = ["process", "time", "rt"] }
+mockall_double = "0.3.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["macros"] }
 errno = { version = "0.3.0", default-features = false }
+mockall = "0.15.0"

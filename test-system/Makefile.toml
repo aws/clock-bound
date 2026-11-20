@@ -1,1 +1,7 @@
 extend = "../Makefile.toml"
+
+# Build with the `test-release` profile (panic = "unwind") so `Drop` guards in
+# `runtime` run on panic. The workspace `release` profile aborts on panic.
+[tasks.build-release]
+command = "cargo"
+args = ["build", "--profile", "test-release"]

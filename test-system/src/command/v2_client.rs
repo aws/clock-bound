@@ -11,7 +11,6 @@
 #![expect(
     clippy::cast_possible_truncation,
     clippy::cast_lossless,
-    clippy::uninlined_format_args,
     clippy::cast_precision_loss
 )]
 use clock_bound::client::{
@@ -19,64 +18,61 @@ use clock_bound::client::{
     ClockStatus, VMCLOCK_SHM_DEFAULT_PATH,
 };
 use nix::sys::time::TimeSpec;
-use std::process;
+use tracing::info;
 
 /// Read the clock through the 2.x client API names, then time 100 million reads.
 ///
-/// Exits the process with status 1 if the client can't be created or read.
-pub fn run() {
-    let mut clockbound = match ClockBoundClient::new_with_paths(
-        CLOCKBOUND_SHM_DEFAULT_PATH,
-        VMCLOCK_SHM_DEFAULT_PATH,
-    ) {
-        Ok(c) => c,
-        Err(e) => {
-            print_error("ClockBoundClient::new_with_paths() failed", &e);
-            process::exit(1);
-        }
-    };
+/// # Errors
+///
+/// Returns an error if the client can't be created or read.
+pub fn run() -> anyhow::Result<()> {
+    let mut clockbound =
+        ClockBoundClient::new_with_paths(CLOCKBOUND_SHM_DEFAULT_PATH, VMCLOCK_SHM_DEFAULT_PATH)
+            .map_err(|e| client_error("ClockBoundClient::new_with_paths() failed", &e))?;
 
-    let now_result_first: ClockBoundNowResult = match clockbound.now() {
-        Ok(result) => result,
-        Err(e) => {
-            print_error("ClockBoundClient::now() failed", &e);
-            process::exit(1);
-        }
-    };
+    let now_result_first: ClockBoundNowResult = clockbound
+        .now()
+        .map_err(|e| client_error("ClockBoundClient::now() failed", &e))?;
 
-    println!(
-        "When clockbound_now was called true time was somewhere within {}.{:0>9} and {}.{:0>9} seconds since Jan 1 1970. The clock status is {}.",
-        now_result_first.earliest.tv_sec(),
-        now_result_first.earliest.tv_nsec(),
-        now_result_first.latest.tv_sec(),
-        now_result_first.latest.tv_nsec(),
-        format_clock_status(&now_result_first.clock_status)
+    info!(
+        earliest = %format!(
+            "{}.{:0>9}",
+            now_result_first.earliest.tv_sec(),
+            now_result_first.earliest.tv_nsec()
+        ),
+        latest = %format!(
+            "{}.{:0>9}",
+            now_result_first.latest.tv_sec(),
+            now_result_first.latest.tv_nsec()
+        ),
+        clock_status = format_clock_status(&now_result_first.clock_status),
+        "clockbound now: when called, true time was within [earliest, latest] seconds since Jan 1 1970"
     );
 
     // Very naive performance benchmark.
     let call_count = 100_000_000;
     let mut now_result_last = now_result_first.clone();
     for _ in 0..call_count {
-        now_result_last = match clockbound.now() {
-            Ok(result) => result,
-            Err(e) => {
-                print_error("ClockBoundClient::now() failed", &e);
-                process::exit(1);
-            }
-        };
+        now_result_last = clockbound
+            .now()
+            .map_err(|e| client_error("ClockBoundClient::now() failed", &e))?;
     }
 
     let duration_seconds =
         calculate_duration_seconds(&now_result_first.earliest, &now_result_last.earliest);
 
-    println!(
-        "It took {duration_seconds} seconds to call clock bound {call_count} times ({} tps)",
-        (call_count as f64 / duration_seconds) as i32
+    info!(
+        duration_seconds,
+        call_count,
+        tps = (call_count as f64 / duration_seconds) as i32,
+        "timed calls to clockbound now"
     );
+    Ok(())
 }
 
-fn print_error(detail: &str, error: &ClockBoundError) {
-    eprintln!("{detail} {:?}", error);
+/// Wrap a client error, which does not implement [`std::error::Error`], with `detail`.
+fn client_error(detail: &str, error: &ClockBoundError) -> anyhow::Error {
+    anyhow::anyhow!("{detail}: {error:?}")
 }
 
 fn format_clock_status(clock_status: &ClockStatus) -> &str {
@@ -108,7 +104,7 @@ mod tests {
     use errno::Errno;
 
     #[test]
-    fn test_print_error() {
+    fn test_client_error() {
         let details = "Some details about the error";
         let clock_bound_error_details = "ClockBound daemon not running";
         let errno_number = 9999;
@@ -119,8 +115,9 @@ mod tests {
             detail: clock_bound_error_details.to_string(),
         };
 
-        // Verify it runs and does not panic; reaching the end of the test is the assertion.
-        print_error(details, &clock_bound_error);
+        let message = client_error(details, &clock_bound_error).to_string();
+        assert!(message.starts_with(details));
+        assert!(message.contains(clock_bound_error_details));
     }
 
     #[test]

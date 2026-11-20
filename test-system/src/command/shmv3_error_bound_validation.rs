@@ -15,8 +15,10 @@ mod types;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use anyhow::bail;
 use clock_bound::Client;
 use nix::time::{ClockId, clock_gettime};
+use tracing::info;
 
 use results::{TestResult, ValidationReport};
 use types::{BoundCheck, RawSample};
@@ -60,25 +62,25 @@ struct CollectionResult {
 /// Attempt to connect to the ClockBound SHM segment, retrying every 500ms
 /// until `timeout` is reached. In CI, the SHM segment is created asynchronously
 /// by the clockbound daemon after the `CodeBuild` instance starts, so a retry window is needed.
-fn connect_shm_client(shm_path: &str, timeout: Duration) -> Result<Client, String> {
+fn connect_shm_client(shm_path: &str, timeout: Duration) -> anyhow::Result<Client> {
     let start = Instant::now();
     loop {
         match Client::new_with_path(shm_path) {
             Ok(c) => {
-                println!(
-                    "ClockBound SHM client connected (took {:.1}s)",
-                    start.elapsed().as_secs_f64()
+                info!(
+                    elapsed_seconds = start.elapsed().as_secs_f64(),
+                    "ClockBound SHM client connected"
                 );
                 return Ok(c);
             }
             Err(e) => {
                 let elapsed = start.elapsed();
                 if elapsed >= timeout {
-                    return Err(format!(
-                        "Failed to open ClockBound SHM at '{}' after {}s: {e:#?}",
+                    bail!(
+                        "failed to open ClockBound SHM at '{}' after {}s: {e:#?}",
                         shm_path,
                         timeout.as_secs()
-                    ));
+                    );
                 }
                 thread::sleep(Duration::from_millis(500));
             }
@@ -102,7 +104,7 @@ fn collect_samples(
     let mut samples: Vec<RawSample> = Vec::new();
     let mut shm_errors: u64 = 0;
 
-    println!("Starting measurement loop...");
+    info!("starting measurement loop");
 
     // Hot loop: capture raw measurements at the configured interval.
     while Instant::now() < deadline {
@@ -124,11 +126,7 @@ fn collect_samples(
         thread::sleep(sample_interval);
     }
 
-    println!(
-        "Measurement complete. Collected {} samples ({} SHM errors).",
-        samples.len(),
-        shm_errors
-    );
+    info!(samples = samples.len(), shm_errors, "measurement complete");
     CollectionResult {
         samples,
         shm_errors,
@@ -143,24 +141,21 @@ fn validate(samples: &[RawSample], shm_errors: u64) -> ValidationReport {
 
 /// Run the SHM error bound validation against a running ClockBound daemon.
 ///
-/// Exits the process with status 1 if the validation fails.
-pub fn run(args: &Args) {
-    println!("=== ClockBound SHM Error Bound Validation ===");
-    println!("Sampling loop duration: {}s", args.sampling_loop_duration);
-    println!("Warmup period: {}s", args.warmup_secs);
-    println!("Sample interval: {}ms", args.sample_interval_ms);
-    println!("SHM path: {}", args.shm_path);
-    println!();
+/// # Errors
+///
+/// Returns an error if the SHM segment cannot be opened or the validation fails.
+pub fn run(args: &Args) -> anyhow::Result<()> {
+    info!(
+        sampling_loop_duration_seconds = args.sampling_loop_duration,
+        warmup_seconds = args.warmup_secs,
+        sample_interval_ms = args.sample_interval_ms,
+        shm_path = args.shm_path,
+        "ClockBound SHM error bound validation"
+    );
 
-    let mut client = match connect_shm_client(&args.shm_path, Duration::from_secs(20)) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("ERROR: {e}");
-            std::process::exit(1);
-        }
-    };
+    let mut client = connect_shm_client(&args.shm_path, Duration::from_secs(20))?;
 
-    println!("Warming up for {}s...", args.warmup_secs);
+    info!(warmup_seconds = args.warmup_secs, "warming up");
     thread::sleep(Duration::from_secs(args.warmup_secs));
 
     let sampling_duration = Duration::from_secs(args.sampling_loop_duration);
@@ -174,22 +169,20 @@ pub fn run(args: &Args) {
 
     match &report.result {
         TestResult::Passed => {
-            println!(
-                "PASSED: All {} combined assertions held.",
-                report.successful_combined_assertions
+            info!(
+                combined_assertions = report.successful_combined_assertions,
+                "PASSED: all combined assertions held"
             );
+            Ok(())
         }
         TestResult::NoSamplesCollected => {
-            eprintln!("FAILED: No samples collected. ClockBound SHM may not be responding.");
-            std::process::exit(1);
+            bail!("FAILED: no samples collected. ClockBound SHM may not be responding")
         }
         TestResult::CombinedBoundAssertionFailure(_) => {
-            eprintln!("FAILED: System clock escaped ClockBound combined error bounds.");
-            std::process::exit(1);
+            bail!("FAILED: system clock escaped ClockBound combined error bounds")
         }
         TestResult::ClockStateInvalid(_) => {
-            eprintln!("FAILED: >10% of samples had invalid clock state.");
-            std::process::exit(1);
+            bail!("FAILED: >10% of samples had invalid clock state")
         }
     }
 }

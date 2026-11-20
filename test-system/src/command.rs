@@ -7,6 +7,7 @@ pub mod cbctl_status;
 pub mod cbctl_waitsync;
 pub mod configuration;
 pub mod log_schema;
+pub mod runtime_demo;
 pub mod shmv3_error_bound_validation;
 pub mod system_clock;
 pub mod v2_client;
@@ -29,6 +30,8 @@ pub enum Commands {
     Shmv3ErrorBoundValidation(shmv3_error_bound_validation::Args),
     /// Test how the daemon interacts with the system clock. Not implemented yet.
     SystemClock(system_clock::Args),
+    /// Stop chronyd, run ClockBound, show `cbctl status`, then restore chronyd.
+    RuntimeDemo(runtime_demo::Args),
     /// Read the clock through the ClockBound 2.x client API names.
     V2Client,
     /// Test the ClockBound 3.x client API. Not implemented yet.

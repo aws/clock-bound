@@ -8,6 +8,7 @@
 //! rather than stopping at the first failure. None of them needs privileges, since
 //! the configuration is read before any hardware is touched.
 
+use anyhow::bail;
 use indoc::indoc;
 use libtest_mimic::{Arguments, Trial};
 use std::fmt::Write as _;
@@ -93,15 +94,15 @@ const CASES: &[(&str, Case)] = &[
 /// Cases run one at a time unless `--test-threads` says otherwise, since each one
 /// starts its own daemon.
 ///
-/// Exits the process with status 1 if the binary is missing, and with status 101
-/// if any case fails.
-pub fn run(args: &Args) {
+/// # Errors
+///
+/// Returns an error if the binary is missing or if any case fails.
+pub fn run(args: &Args) -> anyhow::Result<()> {
     if !args.clockbound.is_file() {
-        eprintln!(
-            "{} is not a file. Build it with `cargo build --release --bin clockbound --features daemon`.",
+        bail!(
+            "{} is not a file. Build it with `cargo build --release --bin clockbound --features daemon`",
             args.clockbound.display()
         );
-        std::process::exit(1);
     }
 
     let mut harness = args.harness.clone();
@@ -118,7 +119,11 @@ pub fn run(args: &Args) {
         })
         .collect();
 
-    libtest_mimic::run(&harness, trials).exit_if_failed();
+    let conclusion = libtest_mimic::run(&harness, trials);
+    if conclusion.has_failed() {
+        bail!("{} configuration case(s) failed", conclusion.num_failed);
+    }
+    Ok(())
 }
 
 /// Write `contents` to a new file in `dir` and return its path.

@@ -3,3 +3,4 @@
 //! Each test is a subcommand of the `test-system` binary. Its logic lives in
 //! [`command`], one module per subcommand.
 pub mod command;
+pub mod runtime;

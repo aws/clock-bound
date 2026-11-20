@@ -104,7 +104,7 @@ sudo ./target/release/clockbound &
 The test produces:
 
 - A JSON artifact with all individual bound checks and aggregate results
-- A human-readable summary printed to stdout
+- A summary logged at `info` level to stderr (see [Logging](#logging))
 - Exit code 0 on pass, 1 on failure
 
 ### Failure modes
@@ -203,6 +203,15 @@ The output should look something like the following:
 
 ```sh
 $ ./test-system v2-client
-When clockbound_now was called true time was somewhere within 1709840040.474890494 and 1709840040.475674190 seconds since Jan 1 1970. The clock status is Synchronized.
-It took 8.158869083999999 seconds to call clock bound 100000000 times (12256600 tps)
+2024-03-07T19:34:00.475Z  INFO test_system::command::v2_client: clockbound now: true time is within [earliest, latest] seconds since Jan 1 1970 earliest=1709840040.474890494 latest=1709840040.475674190 clock_status=Synchronized
+2024-03-07T19:34:08.634Z  INFO test_system::command::v2_client: timed calls to clockbound now duration_seconds=8.158869083999999 call_count=100000000 tps=12256600
 ```
+
+## Logging
+
+Every subcommand reports through `tracing`. Log lines go to stderr, so redirecting stdout does not
+capture them. The default level is `info`. Set `RUST_LOG` to change it, for example
+`RUST_LOG=test_system=debug`.
+
+The `configuration` subcommand is the exception for its test results. Those come from the
+`libtest-mimic` harness and are written to stdout.

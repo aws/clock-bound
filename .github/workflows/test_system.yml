@@ -17,19 +17,27 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Build test-system binary
-        run: cargo build --bin test-system --release
+        # `test-release` unwinds on panic so Drop guards run. `release` aborts.
+        run: cargo build --bin test-system --profile test-release
       - name: Build clockbound binary
         run: cargo build --bin clockbound --features daemon --release
+      - name: Build cbctl binary
+        run: cargo build --bin cbctl --features daemon --release
       - name: Upload test-system artifact
         uses: actions/upload-artifact@v4
         with:
           name: test-system
-          path: target/release/test-system
+          path: target/test-release/test-system
       - name: Upload clockbound artifact
         uses: actions/upload-artifact@v4
         with:
           name: clockbound
           path: target/release/clockbound
+      - name: Upload cbctl artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cbctl
+          path: target/release/cbctl
 
   configuration_tests:
     name: Configuration Tests
@@ -167,3 +175,38 @@ jobs:
           name: clockbound
       - run: chmod +x test-system clockbound
       - run: ./test-system log-schema --help
+
+  runtime_demo_tests:
+    name: runtime_demo_tests
+    needs: build
+    runs-on:
+      - codebuild-${{ vars.SYSTEM_TEST_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Download test-system artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: test-system
+      - name: Download clockbound artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: clockbound
+      - name: Download cbctl artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: cbctl
+      - run: chmod +x test-system clockbound cbctl
+      # Stops chronyd, runs clockbound, runs `cbctl status`, then starts chronyd again.
+      # Needs root to control systemd and to signal the daemon.
+      - name: Run runtime demo
+        run: |
+          sudo ./test-system runtime-demo \
+            --clockbound ./clockbound \
+            --cbctl ./cbctl \
+            --verbose
+      - name: Upload clockbound log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-demo-clockbound-log
+          path: clockbound.log
+          if-no-files-found: ignore

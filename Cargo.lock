@@ -322,7 +322,7 @@ dependencies = [
  "indoc",
  "libc",
  "md5",
- "mockall",
+ "mockall 0.13.1",
  "mockall_double",
  "nix",
  "nom",
@@ -392,7 +392,7 @@ dependencies = [
  "clap",
  "clock-bound",
  "flate2",
- "mockall",
+ "mockall 0.13.1",
  "nalgebra",
  "num-traits",
  "rand 0.8.7",
@@ -1418,7 +1418,21 @@ dependencies = [
  "cfg-if",
  "downcast",
  "fragile",
- "mockall_derive",
+ "mockall_derive 0.13.1",
+ "predicates",
+ "predicates-tree",
+]
+
+[[package]]
+name = "mockall"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a6ceddfe3ce334925e96bf420fdb2dcee5bed6c632a168ece622676dadeaf8a"
+dependencies = [
+ "cfg-if",
+ "downcast",
+ "fragile",
+ "mockall_derive 0.15.0",
  "predicates",
  "predicates-tree",
 ]
@@ -1428,6 +1442,18 @@ name = "mockall_derive"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "25ca3004c2efe9011bd4e461bd8256445052b9615405b4f7ea43fc8ca5c20898"
+dependencies = [
+ "cfg-if",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.118",
+]
+
+[[package]]
+name = "mockall_derive"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9cfe16fbe8a314aeec0b861ac24e60b1e123e97634bab045475b9d6a18416fd8"
 dependencies = [
  "cfg-if",
  "proc-macro2",
@@ -2314,17 +2340,23 @@ dependencies = [
 name = "test-system"
 version = "3.0.0-rc.0"
 dependencies = [
+ "anyhow",
  "clap",
  "clock-bound",
  "errno",
  "indoc",
  "jsonschema",
  "libtest-mimic",
+ "mockall 0.15.0",
+ "mockall_double",
  "nix",
  "regex",
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

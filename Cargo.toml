@@ -53,3 +53,12 @@ panic = "abort"   # Not just binary size, but desired behavior of clockbound bin
 strip = true
 lto = "fat"
 codegen-units = 1
+
+# Profile for the test-system binary. Unlike `release`, panics unwind so
+# `Drop` impls (restarting chronyd, stopping clockbound) run when a test panics.
+# The clockbound daemon itself must still be built with `release`.
+[profile.test-release]
+inherits = "release"
+panic = "unwind"
+lto = "thin"
+codegen-units = 16

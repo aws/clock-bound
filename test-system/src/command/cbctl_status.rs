@@ -8,8 +8,9 @@ pub struct Args {}
 
 /// Run the `cbctl-status` test.
 ///
-/// Exits the process with status 1, since the test is not implemented yet.
-pub fn run(_args: &Args) {
-    eprintln!("`cbctl-status` is not implemented yet.");
-    std::process::exit(1);
+/// # Errors
+///
+/// Always returns an error, since the test is not implemented yet.
+pub fn run(_args: &Args) -> anyhow::Result<()> {
+    anyhow::bail!("`cbctl-status` is not implemented yet")
 }

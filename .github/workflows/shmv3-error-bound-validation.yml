@@ -24,7 +24,8 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Build test-system binary
-        run: cargo build --bin test-system --release
+        # `test-release` unwinds on panic so Drop guards run. `release` aborts.
+        run: cargo build --bin test-system --profile test-release
 
       - name: Build clockbound binary
         run: cargo build --bin clockbound --features "daemon,test-side-by-side" --release
@@ -33,7 +34,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: test-system
-          path: target/release/test-system
+          path: target/test-release/test-system
 
       - name: Upload clockbound artifact
         uses: actions/upload-artifact@v4
