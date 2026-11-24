@@ -7,10 +7,14 @@ on:
   pull_request_target: # Runs on main branch as opposed to `pull_request`, so it gets secrets
     branches:
       - main
+    # `ready_for_review` is not a default type. Without it, no notification is sent when a
+    # draft pull request is marked ready.
+    types: [opened, synchronize, reopened, ready_for_review]
 
 jobs:
   pr_target_slack:
     name: Notify slack of pull request actions
+    if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
       - name: Send pull request action info to slack
