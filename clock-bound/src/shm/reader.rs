@@ -8,19 +8,9 @@ use std::sync::atomic::{self, AtomicU16};
 
 use crate::shm::shm_header::{CLOCKBOUND_SHM_LATEST_VERSION, ShmHeader};
 use crate::shm::{
-    ClockErrorBound, ClockErrorBoundGeneric, ClockErrorBoundLayoutVersion, ClockErrorBoundV2,
-    ClockErrorBoundV3, ShmError, syserror,
+    ClockErrorBound, ClockErrorBoundGeneric, ClockErrorBoundLayoutVersion, ClockErrorBoundV3,
+    ShmError, syserror,
 };
-
-/// Typed pointer to the inner `#[repr(C)]` payload stored in the shared
-/// memory segment. The segment holds the raw payload struct (never the
-/// `ClockErrorBound` enum, which has no stable layout), so the reader must
-/// decode through the variant matching the segment's layout version.
-#[derive(Debug)]
-enum LayoutPtr {
-    V2(*const ClockErrorBoundV2),
-    V3(*const ClockErrorBoundV3),
-}
 
 /// A guard tracking an open file descriptor.
 ///
@@ -148,11 +138,10 @@ pub struct ShmReader {
     // been initialized.
     generation: *const atomic::AtomicU16,
 
-    // A typed pointer into the shared memory segment, pointing to the inner `#[repr(C)]` payload
-    // selected by the segment's layout version (never the layout-unstable `ClockErrorBound`
-    // enum). Note that the structure referenced by this pointer may not be consistent, and
-    // reading it requires to assert the generation value.
-    ceb_shm: LayoutPtr,
+    // A pointer into the shared memory segment. Note that the structure
+    // referenced by this pointer may not be consistent, and reading it
+    // requires to assert the generation value.
+    ceb_shm: *const ClockErrorBoundV3,
 
     // The last snapshot of ClockErrorBound taken. This acts as a cache to avoid waiting for the
     // writer to complete an update and allow to share a reference to this memory location
@@ -172,6 +161,36 @@ unsafe impl Send for ShmReader {}
 // All mutations require `&mut self` (which only affect the non-pointer fields anyways)
 unsafe impl Sync for ShmReader {}
 
+/// Check that this reader can read a shared memory segment with the given version word.
+///
+/// The high byte of the version word is the minimum layout version: the oldest version the
+/// segment is backward compatible with. The low byte is the maximum layout version: the most recent
+/// version of the layout. A segment can be read by any client that knows a version between the two
+/// (see `docs/protocol.md`). This reader knows `CLOCKBOUND_SHM_LATEST_VERSION`, so it accepts the
+/// segment if `min_version <= CLOCKBOUND_SHM_LATEST_VERSION <= max_version`:
+///
+/// - A newer daemon can add fields in a backward compatible way, bumping the maximum version while
+///   keeping the minimum version at 3. This reader keeps reading it.
+/// - A segment with a minimum version above 3 is not backward compatible with this reader.
+/// - The V2 layout the daemon writes for ClockBound 2.x clients (minimum 0, maximum 2) does not
+///   include version 3, so this reader never decodes it.
+///
+/// # Errors
+///
+/// Returns `ShmError::SegmentVersionNotSupported` if the segment does not support this reader's
+/// version.
+fn check_layout_version(version: u16) -> Result<(), ShmError> {
+    let min_version = version >> 8;
+    let max_version = version & 0x00ff;
+    if (min_version..=max_version).contains(&CLOCKBOUND_SHM_LATEST_VERSION) {
+        Ok(())
+    } else {
+        Err(ShmError::SegmentVersionNotSupported(format!(
+            "Clockbound shared memory segment supports versions {min_version} to {max_version} which does not include this reader version {CLOCKBOUND_SHM_LATEST_VERSION}",
+        )))
+    }
+}
+
 impl ShmReader {
     /// Open a ClockBound shared memory segment for reading.
     ///
@@ -182,22 +201,6 @@ impl ShmReader {
         // Map the segment, with explicit pointers to fields
         let (mmap_guard, version, generation, ceb_shm) = ShmReader::map_segment(path)?;
 
-        // Atomically read the current version in the shared memory segment
-        // SAFETY: `self.version` has been validated when creating the reader
-        let shm_version = unsafe { &*version };
-        let shm_version = shm_version.load(atomic::Ordering::Acquire);
-
-        // FIXME: the ShmHeader should be versioned behind an enum instead.
-        let min_version = shm_version >> 8;
-        let max_version = shm_version & 0x00ff;
-        if CLOCKBOUND_SHM_LATEST_VERSION < min_version
-            || CLOCKBOUND_SHM_LATEST_VERSION > max_version
-        {
-            let msg = format!(
-                "Clockbound shared memory segment supports versions {min_version} to {max_version} which does not include this reader version {CLOCKBOUND_SHM_LATEST_VERSION}",
-            );
-            return Err(ShmError::SegmentVersionNotSupported(msg));
-        }
         let shm_version = ClockErrorBoundLayoutVersion::try_from(CLOCKBOUND_SHM_LATEST_VERSION)?;
 
         Ok(ShmReader {
@@ -252,7 +255,15 @@ impl ShmReader {
     /// Returns `ShmError` if the path is not found, the file cannot be open or sanity checks fail.
     fn map_segment(
         path: &CStr,
-    ) -> Result<(MmapGuard, *const AtomicU16, *const AtomicU16, LayoutPtr), ShmError> {
+    ) -> Result<
+        (
+            MmapGuard,
+            *const AtomicU16,
+            *const AtomicU16,
+            *const ClockErrorBoundV3,
+        ),
+        ShmError,
+    > {
         let fdguard = FdGuard::new(path)?;
         let mmap_guard = MmapGuard::new(&fdguard)?;
 
@@ -271,16 +282,13 @@ impl ShmReader {
         let shm_version = unsafe { &*version };
         let shm_version = shm_version.load(atomic::Ordering::Acquire);
 
-        // FIXME: temporary workaround waiting for https://github.com/aws/private-clock-bound-staging/pull/150
-        // to be pulled in
-        let shm_version = ClockErrorBoundLayoutVersion::try_from(shm_version & 0x00ff)?;
+        // Refuse any layout this reader cannot decode (e.g. the V2 layout the daemon writes for
+        // ClockBound 2.x clients) before mapping the payload, so no code path can interpret it.
+        check_layout_version(shm_version)?;
 
         // Move to the end of the header and map the ClockErrorBound data, but only if the segment
         // size allows it and matches our expectation.
-        let layout_size = match shm_version {
-            ClockErrorBoundLayoutVersion::V2 => size_of::<ClockErrorBoundV2>(),
-            ClockErrorBoundLayoutVersion::V3 => size_of::<ClockErrorBoundV3>(),
-        };
+        let layout_size = size_of::<ClockErrorBoundV3>();
 
         if mmap_guard.segsize < size_of::<ShmHeader>() + layout_size {
             let msg = format!(
@@ -293,13 +301,10 @@ impl ShmReader {
 
         // SAFETY: the segment-size check above guarantees `layout_size` bytes are mapped past the
         // header, so advancing `cursor` by the header size leaves it in-bounds. The cast target is
-        // the concrete `#[repr(C)]` payload type selected by the validated layout version (never
-        // the layout-unstable `ClockErrorBound` enum); the byte offset is unchanged.
+        // the concrete `#[repr(C)]` V3 payload type validated above (never the layout-unstable
+        // `ClockErrorBound` enum); the byte offset is unchanged.
         cursor = unsafe { cursor.add(size_of::<ShmHeader>()) };
-        let ceb_shm = match shm_version {
-            ClockErrorBoundLayoutVersion::V2 => LayoutPtr::V2(cursor.cast::<ClockErrorBoundV2>()),
-            ClockErrorBoundLayoutVersion::V3 => LayoutPtr::V3(cursor.cast::<ClockErrorBoundV3>()),
-        };
+        let ceb_shm = cursor.cast::<ClockErrorBoundV3>();
 
         Ok((mmap_guard, version, generation, ceb_shm))
     }
@@ -335,16 +340,7 @@ impl ShmReader {
         // current version written by the daemon may have incremented, but the minimum version
         // supported must ours or lower. In the other direction, if the clockbound daemon was
         // downgraded, also have to report errors, since expected features may be missing.
-        let min_version = version >> 8;
-        let max_version = version & 0x00ff;
-        if CLOCKBOUND_SHM_LATEST_VERSION < min_version
-            || CLOCKBOUND_SHM_LATEST_VERSION < max_version
-        {
-            let msg = format!(
-                "Clockbound shared memory segment supports versions {min_version} to {max_version} which does not include this reader version {CLOCKBOUND_SHM_LATEST_VERSION}",
-            );
-            return Err(ShmError::SegmentVersionNotSupported(msg));
-        }
+        check_layout_version(version)?;
 
         // Atomically read the current generation in the shared memory segment
         // SAFETY: `self.generation` has been validated when creating the reader
@@ -397,16 +393,11 @@ impl ShmReader {
         let mut retries = 1_000_000;
         while retries > 0 {
             // Read the ClockErrorBound data from the shared memory
-            // SAFETY: `ceb_shm` was built in `map_segment` from the validated layout version,
+            // SAFETY: `ceb_shm` was built in `map_segment` after validating the V3 layout version,
             // points `layout_size` bytes inside the mapped segment, and is aligned for the
             // concrete `#[repr(C)]` payload. `read_volatile` copies the payload out; the
             // generation check below confirms the read was not torn.
-            let snapshot = unsafe {
-                match self.ceb_shm {
-                    LayoutPtr::V2(p) => ClockErrorBound::V2(p.read_volatile()),
-                    LayoutPtr::V3(p) => ClockErrorBound::V3(p.read_volatile()),
-                }
-            };
+            let snapshot = ClockErrorBound::V3(unsafe { self.ceb_shm.read_volatile() });
 
             // Confirm no update occurred during the read
             let second_gen = generation.load(atomic::Ordering::Acquire);
@@ -499,33 +490,37 @@ mod t_reader {
         };
     }
 
-    /// Assert that the reader can map a file.
+    /// Assert that the reader refuses a V2 segment, the layout the daemon writes for ClockBound
+    /// 2.x clients, including through the constructor that skips the minimum version check.
     #[test]
-    fn reader_new_shm_v2() {
+    fn reader_new_rejects_shm_v2() {
+        use crate::shm::{ShmWrite, ShmWriter};
+        use std::path::Path;
+
         let clockbound_shm_tempfile = NamedTempFile::new().expect("create clockbound file failed");
         let clockbound_shm_temppath = clockbound_shm_tempfile.into_temp_path();
         let clockbound_shm_path = clockbound_shm_temppath.to_str().unwrap();
-        let mut clockbound_shm_file = OpenOptions::new()
-            .write(true)
-            .open(clockbound_shm_path)
-            .expect("open clockbound file failed");
-        write_memory_segment!(
-            clockbound_shm_file,
-            0x414D5A4E,
-            0x43420200,
-            400,
-            0x0002,
-            10,
-            (0, 0),
-            (0, 0),
-            123,
-            0
+        let mut writer = ShmWriter::new(
+            Path::new(clockbound_shm_path),
+            ClockErrorBoundLayoutVersion::V2,
+            ClockErrorBoundLayoutVersion::V2,
+        )
+        .expect("Failed to create a writer");
+        writer.write(
+            &ClockErrorBoundGeneric::builder()
+                .as_of(TimeSpec::new(1, 0))
+                .build(ClockErrorBoundLayoutVersion::V2),
         );
         let path = CString::new(clockbound_shm_path).expect("CString failed");
 
-        // This should fail with a version mismatch error
-        let res = ShmReader::new(&path);
-        assert!(res.is_err());
+        assert!(matches!(
+            ShmReader::new(&path),
+            Err(ShmError::SegmentVersionNotSupported(_))
+        ));
+        assert!(matches!(
+            ShmReader::new_with_max_version_unchecked(&path),
+            Err(ShmError::SegmentVersionNotSupported(_))
+        ));
     }
 
     /// Assert that the reader can map a file.
@@ -566,12 +561,8 @@ mod t_reader {
 
         let version = unsafe { &*reader.version };
         let generation = unsafe { &*reader.generation };
-        let ceb = if let LayoutPtr::V3(p) = reader.ceb_shm {
-            // SAFETY: the segment was written as a V3 layout, so the V3 payload pointer is valid.
-            unsafe { *p }
-        } else {
-            panic!("expected a V3 layout pointer");
-        };
+        // SAFETY: the segment was written as a V3 layout, so the V3 payload pointer is valid.
+        let ceb = unsafe { *reader.ceb_shm };
 
         assert_eq!(version.load(atomic::Ordering::Relaxed), 0x0303);
         assert_eq!(generation.load(atomic::Ordering::Relaxed), 10);
@@ -672,6 +663,97 @@ mod t_reader {
         assert!(
             matches!(result.unwrap_err(), ShmError::SegmentVersionNotSupported(msg) if msg.starts_with("Clockbound shared memory segment supports versions"))
         );
+    }
+
+    /// Assert that a reader opened on a V3 segment refuses to take a snapshot once the segment
+    /// advertises the V2 layout, instead of decoding the payload with the wrong layout.
+    #[test]
+    fn reader_snapshot_rejects_shm_rewritten_as_v2() {
+        let clockbound_shm_tempfile = NamedTempFile::new().expect("create clockbound file failed");
+        let clockbound_shm_temppath = clockbound_shm_tempfile.into_temp_path();
+        let clockbound_shm_path = clockbound_shm_temppath.to_str().unwrap();
+
+        // Version word (min=3, max=3) and an even, non-zero generation, then a zeroed V3 payload.
+        let mut body: Vec<u8> = Vec::new();
+        body.put_u16_ne(0x0303);
+        body.put_u16_ne(2);
+        // size_of::<ShmHeader>() (16) + size_of::<ClockErrorBoundV3>() (88) == 104.
+        write_segment_bytes(clockbound_shm_path, 104, &body);
+
+        let path = CString::new(clockbound_shm_path).expect("CString failed");
+        let mut reader = ShmReader::new(&path).expect("Failed to create ShmReader");
+        assert!(reader.snapshot().is_ok());
+
+        // Rewrite the version word to the V2 layout (V2 segments carry min=0, max=2), with a new
+        // generation so the reader cannot answer from its cached snapshot.
+        let mut body: Vec<u8> = Vec::new();
+        body.put_u16_ne(0x0002);
+        body.put_u16_ne(4);
+        write_segment_bytes(clockbound_shm_path, 104, &body);
+
+        assert!(matches!(
+            reader.snapshot(),
+            Err(ShmError::SegmentVersionNotSupported(_))
+        ));
+    }
+
+    /// Assert the version words `check_layout_version` accepts: any segment whose minimum and
+    /// maximum layout versions include version 3.
+    #[test]
+    fn check_layout_version_accepts_range_including_v3() {
+        // (min=3, max=3) is the current V3 layout, (min=3, max>3) a backward compatible newer
+        // layout, and (min<3, max>=3) a layout still compatible with older clients.
+        for version in [0x0303, 0x0304, 0x03ff, 0x0203, 0x0005] {
+            assert!(
+                check_layout_version(version).is_ok(),
+                "version {version:#06x}"
+            );
+        }
+    }
+
+    /// Assert the version words `check_layout_version` refuses: the V2 layout, older layouts, a
+    /// layout no longer backward compatible with version 3, an inverted range and an uninitialized
+    /// version.
+    #[test]
+    fn check_layout_version_rejects_range_excluding_v3() {
+        // (min=0, max=2) is the V2 layout, (min=4, ...) is not compatible with version 3.
+        for version in [0x0002, 0x0001, 0x0202, 0x0404, 0x0405, 0x0302, 0x0000, 9999] {
+            assert!(
+                matches!(
+                    check_layout_version(version),
+                    Err(ShmError::SegmentVersionNotSupported(_))
+                ),
+                "version {version:#06x}"
+            );
+        }
+    }
+
+    /// Assert that a reader opened on a V3 segment keeps taking snapshots after the daemon bumps
+    /// the maximum layout version, as a newer daemon writing a backward compatible layout does.
+    #[test]
+    fn reader_snapshot_accepts_increased_max_version() {
+        let clockbound_shm_tempfile = NamedTempFile::new().expect("create clockbound file failed");
+        let clockbound_shm_temppath = clockbound_shm_tempfile.into_temp_path();
+        let clockbound_shm_path = clockbound_shm_temppath.to_str().unwrap();
+
+        // Version word (min=3, max=3) and an even, non-zero generation, then a zeroed V3 payload.
+        let mut body: Vec<u8> = Vec::new();
+        body.put_u16_ne(0x0303);
+        body.put_u16_ne(2);
+        write_segment_bytes(clockbound_shm_path, 104, &body);
+
+        let path = CString::new(clockbound_shm_path).expect("CString failed");
+        let mut reader = ShmReader::new(&path).expect("Failed to create ShmReader");
+        assert!(reader.snapshot().is_ok());
+
+        // Rewrite the version word to (min=3, max=4), with a new generation so the reader cannot
+        // answer from its cached snapshot.
+        let mut body: Vec<u8> = Vec::new();
+        body.put_u16_ne(0x0304);
+        body.put_u16_ne(4);
+        write_segment_bytes(clockbound_shm_path, 104, &body);
+
+        assert!(reader.snapshot().is_ok());
     }
 
     /// Lay out a raw segment by hand, byte by byte, and write it to `path`.
