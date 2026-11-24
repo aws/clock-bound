@@ -21,12 +21,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use chrono::{DateTime, Utc};
-use clap::Args;
-use clock_bound::daemon::logging::sources::{
+use serde::Deserialize;
+
+use crate::cbctl::render;
+use crate::daemon::logging::sources::{
     Health, SNAPSHOT_PERIOD_SECS, SourceRow, SourceStatus, SourcesSnapshot, StatSummaryNs,
 };
-use clock_bound::daemon::logging::{SourceType, StructuredLog};
-use serde::Deserialize;
+use crate::daemon::logging::{SourceType, StructuredLog};
 
 /// Exit code when the snapshot was read and displayed.
 const EXIT_CODE_SUCCESS: u8 = 0;
@@ -34,8 +35,7 @@ const EXIT_CODE_SUCCESS: u8 = 0;
 /// Exit code when `sources.log` could not be read or parsed.
 const EXIT_CODE_ERROR: u8 = 1;
 
-/// Directories searched, in order, for `sources.log` when `--log-dir` is not given. The first
-/// directory containing the file is used.
+/// Directory containing `sources.log` when `--log-dir` is not given.
 const DEFAULT_LOG_DIRS: [&str; 1] = ["/var/log/clockbound"];
 
 /// A snapshot older than this many seconds is reported as stale.
@@ -60,13 +60,37 @@ const COLUMNS: [Column; COLUMN_COUNT] = [
     Column::new("RESPONSES/REQUESTS", Align::Left),
 ];
 
-/// Display the state of the time sources configured with the ClockBound daemon.
-#[derive(Debug, Args)]
-pub struct SourcesArgs {
-    /// Directory containing the ClockBound daemon `sources.log` file. Defaults to searching
-    /// `/var/log/clockbound`.
-    #[arg(long, value_name = "DIR")]
-    pub log_dir: Option<PathBuf>,
+/// Arguments of the `sources` command.
+#[derive(Debug, clap::Args)]
+pub struct Args {
+    /// Directory containing the ClockBound daemon `sources.log` file.
+    #[arg(long, value_name = "DIR", default_value = DEFAULT_LOG_DIRS[0])]
+    pub log_dir: PathBuf,
+}
+
+/// Run the `sources` command, reading `sources.log` from `log_dir`.
+pub fn run(args: Args) -> ExitCode {
+    let Args { log_dir } = args;
+    let Some(path) = resolve_log_path(&log_dir) else {
+        eprintln!(
+            "error: unable to find sources.log in {}\n\
+             Check that the clockbound daemon is running and that sources logs are enabled.\n\
+             If log directory is configured, execute this command with `--log-dir <DIR>`.",
+            log_dir.display()
+        );
+        return ExitCode::from(EXIT_CODE_ERROR);
+    };
+    let output = read_latest_snapshot(&path).and_then(|snapshot| render(&snapshot, Utc::now()));
+    match output {
+        Ok(output) => {
+            print!("{output}");
+            ExitCode::from(EXIT_CODE_SUCCESS)
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::from(EXIT_CODE_ERROR)
+        }
+    }
 }
 
 /// One line of `sources.log`: the event envelope around a [`SourcesSnapshot`]. Only the fields
@@ -108,17 +132,10 @@ impl Column {
 /// One table row of formatted cells, in [`COLUMNS`] order.
 type Row = [String; COLUMN_COUNT];
 
-/// Resolve the path to `sources.log`: under `--log-dir` if given, otherwise under the first
-/// default directory that contains it. Returns `None` if `sources.log` is not found.
-fn resolve_log_path(log_dir: Option<&Path>) -> Option<PathBuf> {
-    let file_name = StructuredLog::Sources.file_name();
-    if let Some(dir) = log_dir {
-        return Some(dir.join(file_name)).filter(|path| path.exists());
-    }
-    DEFAULT_LOG_DIRS
-        .iter()
-        .map(|dir| Path::new(dir).join(file_name))
-        .find(|path| path.exists())
+/// Resolve the path to `sources.log` under `log_dir`. Returns `None` if `sources.log` is not
+/// found.
+fn resolve_log_path(log_dir: &Path) -> Option<PathBuf> {
+    Some(log_dir.join(StructuredLog::Sources.file_name())).filter(|path| path.exists())
 }
 
 /// Parse an ISO 8601 / RFC 3339 timestamp from the log into a UTC instant.
@@ -182,77 +199,8 @@ fn parse_snapshot(line: &str) -> Result<Snapshot, String> {
     let parsed: SnapshotLine = serde_json::from_str(line).map_err(|error| error.to_string())?;
     Ok(Snapshot {
         timestamp: parse_timestamp(&parsed.timestamp)?,
-        sources: parsed.sources_snapshot.sources,
+        sources: parsed.sources_snapshot.into_sources(),
     })
-}
-
-/// Format a nanosecond value in its natural unit (ns, us, ms, s), rounded to three significant
-/// figures with trailing zeros dropped. For example `412 ns`, `2.5 us`, `30.1 us`, `141 us`,
-/// `2.15 ms`. Values below 1 us are shown as exact nanoseconds, and values of 1000 s or more
-/// are rounded to whole seconds (e.g. `5000 s`).
-fn format_nanos(nanos: i64) -> String {
-    const SUBSECOND_UNITS: [(f64, &str); 2] = [(1e3, "us"), (1e6, "ms")];
-
-    if nanos.unsigned_abs() < 1_000 {
-        return format!("{nanos} ns");
-    }
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "only three significant figures are displayed"
-    )]
-    let nanos = nanos as f64;
-    for (scale, unit) in SUBSECOND_UNITS {
-        let (rounded, decimals) = round_to_three_significant_figures(nanos / scale);
-        // Rounding can carry to 1000 (e.g. 999.6 us), which is displayed in the next unit up.
-        if rounded.abs() < 1000.0 {
-            return format_decimal(rounded, decimals, unit);
-        }
-    }
-    let (rounded, decimals) = round_to_three_significant_figures(nanos / 1e9);
-    format_decimal(rounded, decimals, "s")
-}
-
-/// Round `value`, expected to be at least 1, to three significant figures. Returns the rounded
-/// value and the number of decimals needed to display it.
-fn round_to_three_significant_figures(value: f64) -> (f64, usize) {
-    let (decimals, factor) = match value.abs() {
-        magnitude if magnitude >= 100.0 => (0, 1.0),
-        magnitude if magnitude >= 10.0 => (1, 10.0),
-        _ => (2, 100.0),
-    };
-    ((value * factor).round() / factor, decimals)
-}
-
-/// Format `value` with `decimals` decimals, trailing zeros dropped, followed by `unit`:
-/// `2.50` becomes `2.5 us`, `21.0` becomes `21 us`.
-fn format_decimal(value: f64, decimals: usize, unit: &str) -> String {
-    let digits = format!("{value:.decimals$}");
-    let digits = if decimals > 0 {
-        digits.trim_end_matches('0').trim_end_matches('.')
-    } else {
-        &digits
-    };
-    format!("{digits} {unit}")
-}
-
-/// Format an age or duration in seconds: `42s`, `4m`, `1h 12m`, `1d 4h`. Units below the
-/// displayed ones are rounded down. Negative ages (e.g. a timestamp slightly in the future)
-/// render as `0s`.
-fn format_age(seconds: i64) -> String {
-    const MINUTE: i64 = 60;
-    const HOUR: i64 = 60 * MINUTE;
-    const DAY: i64 = 24 * HOUR;
-
-    let seconds = seconds.max(0);
-    if seconds < MINUTE {
-        format!("{seconds}s")
-    } else if seconds < HOUR {
-        format!("{}m", seconds / MINUTE)
-    } else if seconds < DAY {
-        format!("{}h {}m", seconds / HOUR, seconds % HOUR / MINUTE)
-    } else {
-        format!("{}d {}h", seconds / DAY, seconds % DAY / HOUR)
-    }
 }
 
 /// Format a poll interval in seconds: `2s`, `0.5s`, `16s`.
@@ -282,10 +230,10 @@ fn format_status(status: SourceStatus) -> &'static str {
 /// - `<age> ago` if its last selection tenure ended `<age>` before `now`.
 /// - `never` if it has never been selected.
 fn format_selected(health: &Health, now: DateTime<Utc>) -> Result<String, String> {
-    match (&health.selected_at, &health.deselected_at) {
+    match (health.selected_at(), health.deselected_at()) {
         (_, Some(deselected_at)) => {
             let deselected_at = parse_timestamp(deselected_at)?;
-            let age = format_age((now - deselected_at).num_seconds());
+            let age = render::age((now - deselected_at).num_seconds());
             Ok(format!("{age} ago"))
         }
         (Some(_), None) => Ok(String::from("selected")),
@@ -297,21 +245,25 @@ fn format_selected(health: &Health, now: DateTime<Utc>) -> Result<String, String
 fn format_median(summary: Option<&StatSummaryNs>) -> String {
     summary.map_or_else(
         || String::from(NULL_VALUE),
-        |summary| format_nanos(summary.median),
+        |summary| render::nanos(summary.median()),
     )
 }
 
 /// Format a source into one table row.
 fn format_row(source: &SourceRow, now: DateTime<Utc>) -> Result<Row, String> {
     Ok([
-        source.identifier.clone(),
-        String::from(format_source_type(source.source_type)),
-        String::from(format_status(source.health.status)),
-        format_selected(&source.health, now)?,
-        format_median(source.stats.latency_ns.as_ref()),
-        format_median(source.stats.source_clock_error_bound_ns.as_ref()),
-        format_poll(source.poll_interval_sec),
-        format!("{}/{}", source.stats.responses, source.stats.requests),
+        String::from(source.identifier()),
+        String::from(format_source_type(source.source_type())),
+        String::from(format_status(source.health().status())),
+        format_selected(source.health(), now)?,
+        format_median(source.stats().latency_ns()),
+        format_median(source.stats().source_clock_error_bound_ns()),
+        format_poll(source.poll_interval_sec()),
+        format!(
+            "{}/{}",
+            source.stats().responses(),
+            source.stats().requests()
+        ),
     ])
 }
 
@@ -361,7 +313,7 @@ fn render(snapshot: &Snapshot, now: DateTime<Utc>) -> Result<String, String> {
     }
 
     let age_seconds = (now - snapshot.timestamp).num_seconds();
-    let age = format_age(age_seconds);
+    let age = render::age(age_seconds);
     writeln!(
         output,
         "\n[ Snapshot from {} ({age} ago) ]",
@@ -376,33 +328,6 @@ fn render(snapshot: &Snapshot, now: DateTime<Utc>) -> Result<String, String> {
         .expect(WRITE_TO_STRING);
     }
     Ok(output)
-}
-
-/// Run the `sources` command.
-pub fn run(args: &SourcesArgs) -> ExitCode {
-    let Some(path) = resolve_log_path(args.log_dir.as_deref()) else {
-        let searched = args.log_dir.as_ref().map_or_else(
-            || DEFAULT_LOG_DIRS.join(", "),
-            |dir| dir.display().to_string(),
-        );
-        eprintln!(
-            "error: unable to find sources.log in {searched}\n\
-             Check that the clockbound daemon is running and that sources logs are enabled.\n\
-             If log directory is configured, execute this command with `--log-dir <DIR>`."
-        );
-        return ExitCode::from(EXIT_CODE_ERROR);
-    };
-    let output = read_latest_snapshot(&path).and_then(|snapshot| render(&snapshot, Utc::now()));
-    match output {
-        Ok(output) => {
-            print!("{output}");
-            ExitCode::from(EXIT_CODE_SUCCESS)
-        }
-        Err(message) => {
-            eprintln!("{message}");
-            ExitCode::from(EXIT_CODE_ERROR)
-        }
-    }
 }
 
 #[cfg(test)]
@@ -575,66 +500,14 @@ SOURCE               TYPE  STATUS        SELECTED    LATENCY  SOURCE_CLOCK_ERROR
     #[test]
     fn resolve_log_path_uses_log_dir() {
         let (dir, path) = write_log(SNAPSHOT_LINE);
-        assert_eq!(resolve_log_path(Some(dir.path())), Some(path));
+        assert_eq!(resolve_log_path(dir.path()), Some(path));
     }
 
     /// Assert that `--log-dir` resolves to `None` when it has no `sources.log`.
     #[test]
     fn resolve_log_path_log_dir_missing() {
         let dir = TempDir::new().unwrap();
-        assert_eq!(resolve_log_path(Some(dir.path())), None);
-    }
-
-    /// Assert that without `--log-dir`, the default directory is used only if it has `sources.log`.
-    #[test]
-    fn resolve_log_path_defaults() {
-        let expected = PathBuf::from("/var/log/clockbound/sources.log");
-        assert_eq!(
-            resolve_log_path(None),
-            expected.exists().then_some(expected)
-        );
-    }
-
-    /// Assert that nanosecond values are scaled to their natural unit at three significant
-    /// figures, with trailing zeros dropped.
-    #[test]
-    fn format_nanos_scales_units() {
-        assert_eq!(format_nanos(0), "0 ns");
-        assert_eq!(format_nanos(412), "412 ns");
-        assert_eq!(format_nanos(999), "999 ns");
-        assert_eq!(format_nanos(1_000), "1 us");
-        assert_eq!(format_nanos(2_500), "2.5 us");
-        assert_eq!(format_nanos(30_100), "30.1 us");
-        assert_eq!(format_nanos(141_200), "141 us");
-        assert_eq!(format_nanos(2_150_000), "2.15 ms");
-        assert_eq!(format_nanos(1_200_000_000), "1.2 s");
-        assert_eq!(format_nanos(12_345_000_000), "12.3 s");
-        assert_eq!(format_nanos(5_000_000_000_000), "5000 s");
-    }
-
-    /// Assert that rounding up to 1000 moves to the next unit.
-    #[test]
-    fn format_nanos_rounding_carries_into_next_unit() {
-        assert_eq!(format_nanos(999_600), "1 ms");
-        assert_eq!(format_nanos(999_600_000), "1 s");
-    }
-
-    /// Assert that the extremes of `i64` format in whole seconds without overflowing.
-    #[test]
-    fn format_nanos_extremes() {
-        assert_eq!(format_nanos(i64::MAX), "9223372037 s");
-        assert_eq!(format_nanos(i64::MIN), "-9223372037 s");
-    }
-
-    /// Assert that ages are rendered with the documented granularity.
-    #[test]
-    fn format_age_granularity() {
-        assert_eq!(format_age(-5), "0s");
-        assert_eq!(format_age(0), "0s");
-        assert_eq!(format_age(42), "42s");
-        assert_eq!(format_age(4 * 60 + 59), "4m");
-        assert_eq!(format_age(60 * 60 + 12 * 60 + 30), "1h 12m");
-        assert_eq!(format_age(28 * 60 * 60 + 30 * 60), "1d 4h");
+        assert_eq!(resolve_log_path(dir.path()), None);
     }
 
     /// Assert that poll intervals drop a zero fractional part.
@@ -664,10 +537,13 @@ SOURCE               TYPE  STATUS        SELECTED    LATENCY  SOURCE_CLOCK_ERROR
     #[test]
     fn format_selected_values() {
         let now = at("2026-07-16T14:34:00Z");
-        let health = |selected_at: Option<&str>, deselected_at: Option<&str>| Health {
-            selected_at: selected_at.map(String::from),
-            deselected_at: deselected_at.map(String::from),
-            status: SourceStatus::Unknown,
+        let health = |selected_at: Option<&str>, deselected_at: Option<&str>| -> Health {
+            serde_json::from_value(serde_json::json!({
+                "selected_at": selected_at,
+                "deselected_at": deselected_at,
+                "status": "UNKNOWN",
+            }))
+            .unwrap()
         };
         assert_eq!(
             format_selected(&health(Some("2026-07-16T13:00:00Z"), None), now).unwrap(),

@@ -134,7 +134,7 @@ required-features = ["daemon"]
 
 [[bin]]
 name = "cbctl"
-path = "src/bin/cbctl/main.rs"
+path = "src/bin/cbctl.rs"
 required-features = ["daemon"]
 
 # Duplicate profile config from the workspace root

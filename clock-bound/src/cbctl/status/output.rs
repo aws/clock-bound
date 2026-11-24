@@ -1,13 +1,11 @@
 use std::fmt;
 use std::process::ExitCode;
 
-use clock_bound::cbctl::status;
-use clock_bound::daemon::logging::ClockStatusName;
-use clock_bound::daemon::time::tsc::{Frequency, Period, Skew};
-use clock_bound::daemon::time::{Duration, Instant};
-use clock_bound::{ClockStatus, Error, SHM_DEFAULT_PATH, VMCLOCK_DEFAULT_PATH};
-
-use crate::render;
+use crate::cbctl::{render, status};
+use crate::daemon::logging::ClockStatusName;
+use crate::daemon::time::tsc::{Frequency, Period, Skew};
+use crate::daemon::time::{Duration, Instant};
+use crate::{ClockStatus, Error, SHM_DEFAULT_PATH, VMCLOCK_DEFAULT_PATH};
 
 const EXIT_CODE_SUCCESS: u8 = 0;
 
@@ -178,28 +176,23 @@ fn describe_error(error: &status::SnapshotError) -> String {
 
 /// Format the cause of a failure: its kind, detail, and errno.
 fn describe_cause(cause: &Error) -> String {
-    let detail = if cause.detail.is_empty() {
-        String::new()
-    } else {
-        format!(": {}", cause.detail)
-    };
     let errno = if cause.errno.0 == 0 {
         String::new()
     } else {
         format!(" ({})", cause.errno)
     };
-    format!("{:?}{detail}{errno}\n", cause.kind)
+    format!("{}{errno}\n", render::describe_error(cause))
 }
 
 #[cfg(test)]
 mod test {
-    use clock_bound::{ErrorKind, TimeWindow};
     use errno::Errno;
     use indoc::indoc;
     use nix::sys::time::{TimeSpec, TimeValLike};
     use rstest::{fixture, rstest};
 
     use super::*;
+    use crate::{ErrorKind, TimeWindow};
 
     const CLOCKBOUND_SHM_PATH: &str = "/var/run/clockbound/shm1";
 

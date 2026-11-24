@@ -211,7 +211,7 @@ pub(crate) fn format_log_instant(instant: Instant) -> String {
 ///
 /// Avoids deriving `Serialize` on the actual [`ClockStatus`] enum.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClockStatusName {
+pub(crate) enum ClockStatusName {
     Unknown,
     Synchronized,
     FreeRunning,
@@ -250,7 +250,7 @@ impl From<ClockStatus> for ClockStatusName {
 /// Synchronization protocol of a clock source, for log output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum SourceType {
+pub(crate) enum SourceType {
     Ntp,
     Phc,
 }

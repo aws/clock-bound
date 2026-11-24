@@ -61,8 +61,16 @@ pub enum SourceStatus {
 
 /// Body of a `sources_snapshot` event.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SourcesSnapshot {
-    pub sources: Vec<SourceRow>,
+pub(crate) struct SourcesSnapshot {
+    sources: Vec<SourceRow>,
+}
+
+#[cfg(feature = "daemon")]
+impl SourcesSnapshot {
+    /// Consume the snapshot, returning one row per source.
+    pub fn into_sources(self) -> Vec<SourceRow> {
+        self.sources
+    }
 }
 
 impl LogEvent for SourcesSnapshot {
@@ -83,15 +91,43 @@ impl From<&SourceSnapshotData> for SourcesSnapshot {
 /// Every field is always present; absent data is `null` within a field, never a
 /// missing key, so all rows share one schema regardless of warm-up.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SourceRow {
+pub(crate) struct SourceRow {
     #[serde(rename = "type")]
-    pub source_type: SourceType,
+    source_type: SourceType,
     /// Address (`ip:port`) or device path (`/dev/ptp0`).
-    pub identifier: String,
+    identifier: String,
     /// Configured poll interval, in seconds.
-    pub poll_interval_sec: f64,
-    pub health: Health,
-    pub stats: Stats,
+    poll_interval_sec: f64,
+    health: Health,
+    stats: Stats,
+}
+
+#[cfg(feature = "daemon")]
+impl SourceRow {
+    /// Synchronization protocol of the source.
+    pub fn source_type(&self) -> SourceType {
+        self.source_type
+    }
+
+    /// Address (`ip:port`) or device path (`/dev/ptp0`).
+    pub fn identifier(&self) -> &str {
+        &self.identifier
+    }
+
+    /// Configured poll interval, in seconds.
+    pub fn poll_interval_sec(&self) -> f64 {
+        self.poll_interval_sec
+    }
+
+    /// Selection history and current responsiveness.
+    pub fn health(&self) -> &Health {
+        &self.health
+    }
+
+    /// Aggregates computed over the source's sample buffer.
+    pub fn stats(&self) -> &Stats {
+        &self.stats
+    }
 }
 
 impl From<&SourceData> for SourceRow {
@@ -118,22 +154,50 @@ impl From<&SourceData> for SourceRow {
 
 /// A source's selection history and current responsiveness.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Health {
+pub(crate) struct Health {
     /// When the source began its current (or most recent) selection tenure, or
     /// `None` if never selected.
-    pub selected_at: Option<String>,
+    selected_at: Option<String>,
     /// When the source's last selection tenure ended, or `None` if currently
     /// selected or never selected.
-    pub deselected_at: Option<String>,
-    pub status: SourceStatus,
+    deselected_at: Option<String>,
+    status: SourceStatus,
+}
+
+#[cfg(feature = "daemon")]
+impl Health {
+    /// When the source began its current (or most recent) selection tenure, or `None` if never
+    /// selected.
+    pub fn selected_at(&self) -> Option<&str> {
+        self.selected_at.as_deref()
+    }
+
+    /// When the source's last selection tenure ended, or `None` if currently selected or never
+    /// selected.
+    pub fn deselected_at(&self) -> Option<&str> {
+        self.deselected_at.as_deref()
+    }
+
+    /// Current responsiveness of the source.
+    pub fn status(&self) -> SourceStatus {
+        self.status
+    }
 }
 
 /// A min/median/max summary for log output, in nanoseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StatSummaryNs {
-    pub min: i64,
-    pub median: i64,
-    pub max: i64,
+pub(crate) struct StatSummaryNs {
+    min: i64,
+    median: i64,
+    max: i64,
+}
+
+#[cfg(feature = "daemon")]
+impl StatSummaryNs {
+    /// The median, in nanoseconds.
+    pub fn median(&self) -> i64 {
+        self.median
+    }
 }
 
 impl From<StatSummary<Duration>> for StatSummaryNs {
@@ -148,17 +212,17 @@ impl From<StatSummary<Duration>> for StatSummaryNs {
 
 /// Aggregates computed over a source's sample buffer at snapshot time.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Stats {
-    pub requests: u64,
-    pub responses: u64,
+pub(crate) struct Stats {
+    requests: u64,
+    responses: u64,
     /// Measurement latency distribution over the window, or `None` if empty or
     /// no period is available to scale it.
-    pub latency_ns: Option<StatSummaryNs>,
+    latency_ns: Option<StatSummaryNs>,
     /// Source-reported error bound distribution over the window, or `None` if
     /// empty.
-    pub source_clock_error_bound_ns: Option<StatSummaryNs>,
+    source_clock_error_bound_ns: Option<StatSummaryNs>,
     /// Duration the stats window spans, in seconds.
-    pub window_duration_sec: u64,
+    window_duration_sec: u64,
 }
 
 impl Stats {
@@ -170,6 +234,30 @@ impl Stats {
             source_clock_error_bound_ns: skm.source_clock_error_bound.map(StatSummaryNs::from),
             window_duration_sec: skm.window.as_seconds().unsigned_abs(),
         }
+    }
+}
+
+#[cfg(feature = "daemon")]
+impl Stats {
+    /// Number of requests sent to the source.
+    pub fn requests(&self) -> u64 {
+        self.requests
+    }
+
+    /// Number of responses received from the source.
+    pub fn responses(&self) -> u64 {
+        self.responses
+    }
+
+    /// Measurement latency distribution over the window, or `None` if empty or no period is
+    /// available to scale it.
+    pub fn latency_ns(&self) -> Option<&StatSummaryNs> {
+        self.latency_ns.as_ref()
+    }
+
+    /// Source-reported error bound distribution over the window, or `None` if empty.
+    pub fn source_clock_error_bound_ns(&self) -> Option<&StatSummaryNs> {
+        self.source_clock_error_bound_ns.as_ref()
     }
 }
 

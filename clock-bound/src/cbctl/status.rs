@@ -9,6 +9,10 @@ use crate::client_impl::VMClockSHM;
 use crate::shm::{ClockErrorBound, ShmError, ShmReader, TimeWindowWithCounter};
 use crate::{ClockStatus, Error, ErrorKind, TimeWindow};
 
+mod output;
+
+pub use output::run;
+
 /// The values of one read of the ClockBound daemon shared memory segment, and `now()` on it.
 #[derive(Debug, Clone, PartialEq, bon::Builder)]
 #[non_exhaustive]

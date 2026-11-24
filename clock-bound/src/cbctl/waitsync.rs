@@ -36,12 +36,13 @@ use std::process::ExitCode;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use clap::Args;
-use clock_bound::cbctl::status::{Snapshot, SnapshotError};
-use clock_bound::daemon::autodetect::Autodetect;
-use clock_bound::daemon::time::Duration as CBDuration;
-use clock_bound::{ClockStatus, Error, SHM_DEFAULT_PATH, TimeWindow, VMCLOCK_DEFAULT_PATH};
 use nix::sys::time::{TimeSpec, TimeValLike};
+
+use crate::cbctl::render::describe_error;
+use crate::cbctl::status::{Snapshot, SnapshotError};
+use crate::daemon::autodetect::Autodetect;
+use crate::daemon::time::Duration as CBDuration;
+use crate::{ClockStatus, SHM_DEFAULT_PATH, TimeWindow, VMCLOCK_DEFAULT_PATH};
 
 /// Exit code when the clock synchronized within the timeout.
 const EXIT_CODE_SYNCHRONIZED: u8 = 0;
@@ -63,8 +64,8 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const SYSTEM_CLOCK_MIN_TOLERANCE_NS: CBDuration = CBDuration::from_millis(1);
 
 /// Wait for the ClockBound daemon to synchronize.
-#[derive(Debug, Args)]
-pub struct WaitsyncArgs {
+#[derive(Debug, Clone, Copy, clap::Args)]
+pub struct Args {
     /// Also wait for the system clock (`CLOCK_REALTIME`) to be within the tolerance window: the
     /// ClockBound time window, widened equally on both sides if needed so that it is at least
     /// 2 milliseconds wide in total.
@@ -270,17 +271,6 @@ fn wait_for_sync(
     }
 }
 
-/// Format a [`Error`] into a human readable reason for a failed attempt.
-///
-/// The error kind is always included, followed by the detail message when there is one.
-fn describe_error(error: &Error) -> String {
-    if error.detail.is_empty() {
-        format!("{:?}", error.kind)
-    } else {
-        format!("{:?}: {}", error.kind, error.detail)
-    }
-}
-
 /// Reads the clock from the ClockBound daemon shared memory segment.
 ///
 /// The segment is read on every attempt: the daemon may not have started yet when `cbctl
@@ -356,7 +346,7 @@ impl ShmObserver {
 }
 
 /// Run the `waitsync` command.
-pub fn run(args: &WaitsyncArgs) -> ExitCode {
+pub fn run(args: Args) -> ExitCode {
     // Fail fast if waiting can never succeed on this host. On a virtualized (non-metal) EC2
     // instance, the VMClock device is expected to exist; if it is missing, the instance is
     // impaired, the daemon cannot guarantee a trusted clock error bound, and waiting would
@@ -398,9 +388,6 @@ pub fn run(args: &WaitsyncArgs) -> ExitCode {
 mod test {
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering::Relaxed;
-
-    use clock_bound::ErrorKind;
-    use errno::Errno;
 
     use super::*;
 
@@ -641,32 +628,6 @@ mod test {
         // The daemon updated the segment.
         assert_eq!(observer.require_daemon_update(ready(), second), ready());
         assert_eq!(observer.baseline_as_of, Some(first));
-    }
-
-    /// Assert that a describe_error message always includes the error kind, with the detail
-    /// appended when present.
-    #[test]
-    fn describe_error_prepends_kind_to_detail() {
-        let error = Error {
-            kind: ErrorKind::SegmentNotInitialized,
-            errno: Errno(0),
-            detail: String::from("waiting for the daemon"),
-        };
-        assert_eq!(
-            describe_error(&error),
-            "SegmentNotInitialized: waiting for the daemon"
-        );
-    }
-
-    /// Assert that a describe_error message with no detail is just the error kind.
-    #[test]
-    fn describe_error_without_detail_is_kind_only() {
-        let error = Error {
-            kind: ErrorKind::Syscall,
-            errno: Errno(0),
-            detail: String::new(),
-        };
-        assert_eq!(describe_error(&error), "Syscall");
     }
 
     /// Assert that a clock that is already synchronized succeeds on the first try.

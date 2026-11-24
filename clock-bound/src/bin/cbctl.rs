@@ -1,17 +1,15 @@
 //! `cbctl` - ClockBound control command line utility.
 //!
-//! A collection of commands to interact with and monitor the ClockBound daemon. Future commands
-//! should follow the same format as `waitsync`: each subcommand lives in its own module, defines
-//! its arguments there, returns an [`ExitCode`], and adds one variant to [`Command`].
+//! A collection of commands to interact with and monitor the ClockBound daemon. This binary only
+//! defines the command line arguments: each command is implemented in its own module under
+//! [`clock_bound::cbctl`], with a `run` function returning an [`ExitCode`]. Future commands
+//! should follow the same format: implement the command in [`clock_bound::cbctl`], define its
+//! arguments here, and add one variant to [`Command`].
 
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-
-mod render;
-mod sources;
-mod status;
-mod waitsync;
+use clock_bound::cbctl::{sources, status, waitsync};
 
 /// ClockBound control command line utility.
 #[derive(Debug, Parser)]
@@ -35,7 +33,7 @@ enum Command {
     ///
     /// In both cases, it also waits for the daemon to update the shared memory segment after the
     /// command starts, to confirm the daemon is alive.
-    Waitsync(waitsync::WaitsyncArgs),
+    Waitsync(waitsync::Args),
 
     /// Display the state of the time sources configured with the ClockBound daemon.
     ///
@@ -44,7 +42,7 @@ enum Command {
     ///
     /// Ages in the SELECTED column are rounded down to the second under a minute, and to the
     /// minute (or coarser) beyond, so sources deselected close together can show the same age.
-    Sources(sources::SourcesArgs),
+    Sources(sources::Args),
     /// Print the clock status.
     ///
     /// Shows the current time, its clock error bound, and details about the last clock
@@ -65,8 +63,8 @@ enum Command {
 
 fn main() -> ExitCode {
     match Cli::parse().command {
-        Command::Waitsync(args) => waitsync::run(&args),
-        Command::Sources(args) => sources::run(&args),
+        Command::Waitsync(args) => waitsync::run(args),
+        Command::Sources(args) => sources::run(args),
         Command::Status => status::run(),
     }
 }
@@ -164,16 +162,16 @@ mod test {
         let Command::Sources(args) = cli.command else {
             panic!("expected the sources command");
         };
-        assert_eq!(args.log_dir, Some(PathBuf::from("/custom/dir")));
+        assert_eq!(args.log_dir, PathBuf::from("/custom/dir"));
     }
 
-    /// Assert that `--log-dir` is optional.
+    /// Assert that `--log-dir` defaults to `/var/log/clockbound`.
     #[test]
     fn cli_parse_sources_default_log_dir() {
         let cli = Cli::parse_from(["cbctl", "sources"]);
         let Command::Sources(args) = cli.command else {
             panic!("expected the sources command");
         };
-        assert_eq!(args.log_dir, None);
+        assert_eq!(args.log_dir, PathBuf::from("/var/log/clockbound"));
     }
 }
