@@ -34,6 +34,6 @@ pub enum Commands {
     RuntimeDemo(runtime_demo::Args),
     /// Read the clock through the ClockBound 2.x client API names.
     V2Client,
-    /// Test the ClockBound 3.x client API. Not implemented yet.
+    /// Test the ClockBound 3.x client API across daemon start, stop, and restart.
     V3Client(v3_client::Args),
 }

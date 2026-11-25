@@ -23,7 +23,7 @@ tests rather than imported from the daemon's code.
 | `cbctl-waitsync` | The `cbctl waitsync` command | placeholder |
 | `log-schema` | The daemon's log files match their schema | placeholder |
 | `system-clock` | How the daemon interacts with the system clock | placeholder |
-| `v3-client` | The ClockBound 3.x client API | placeholder |
+| [`v3-client`](#v3-client) | The ClockBound 3.x client API | yes |
 
 ## Running in CI
 
@@ -206,6 +206,23 @@ $ ./test-system v2-client
 2024-03-07T19:34:00.475Z  INFO test_system::command::v2_client: clockbound now: true time is within [earliest, latest] seconds since Jan 1 1970 earliest=1709840040.474890494 latest=1709840040.475674190 clock_status=Synchronized
 2024-03-07T19:34:08.634Z  INFO test_system::command::v2_client: timed calls to clockbound now duration_seconds=8.158869083999999 call_count=100000000 tps=12256600
 ```
+
+## v3-client
+
+Tests the ClockBound 3.x client (`clock_bound::Client`) against a daemon that the test
+starts and stops itself. It stops chronyd, then checks in order that:
+
+1. `Client::new` fails with `SegmentNotInitialized` before the daemon has ever run.
+2. `Client::new` succeeds within 2 seconds of the daemon starting.
+3. While the daemon runs, reads return `Synchronized`.
+4. After the daemon is stopped, reads keep succeeding and return `Synchronized` until
+   they return `FreeRunning`. That must happen within 60 seconds of the stop.
+5. After the daemon is started again, reads on the same client return `Synchronized`.
+
+chronyd is started again when the test ends, whether it passes or fails. A failed check
+exits with code 1. Before it starts, the test deletes `/var/run/clockbound/shm0`,
+`/var/run/clockbound/shm1`, and the daemon log directory (`--log-directory`, default
+`/var/log/clockbound`).
 
 ## Logging
 
