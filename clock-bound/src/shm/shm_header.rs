@@ -75,18 +75,21 @@ impl ShmHeader {
         self.magic == *magic
     }
 
-    /// Check whether the header is marked with a valid version
+    /// Check whether the header version word describes a layout.
+    ///
+    /// The high byte of the version word is the minimum layout version and the low byte the
+    /// maximum layout version (see `docs/protocol.md`). This only checks that the version word is
+    /// structurally sound: the maximum version is set and the range is not inverted. The V2 layout
+    /// (minimum 0, maximum 2) is structurally valid.
+    ///
+    /// Whether a reader supports the layout is decided by the reader itself (see
+    /// `check_layout_version` in `shm/reader.rs`). Enumerating known versions here would reject
+    /// backward compatible layouts written by a newer daemon (e.g. minimum 3, maximum 4).
     fn has_valid_version(&self) -> bool {
         let version = self.version.load(atomic::Ordering::Relaxed);
-
-        // FIXME: the ShmHeader should be versioned behind an enum instead.
         let min_version = version >> 8;
-        let cur_version = version & 0x00ff;
-        match cur_version {
-            2 => min_version == 0,
-            3 => min_version == 3,
-            _ => false,
-        }
+        let max_version = version & 0x00ff;
+        max_version != 0 && min_version <= max_version
     }
 
     /// Check whether the header is initialized
@@ -131,157 +134,121 @@ impl ShmHeader {
 }
 
 #[cfg(test)]
-mod t_shm_header {
+mod tests {
     use super::*;
     use byteorder::{NativeEndian, WriteBytesExt};
-    use std::ffi::CString;
-    use std::fs::OpenOptions;
+    use rstest::rstest;
+    use std::fs::{File, OpenOptions};
+    use std::os::fd::AsRawFd;
     /// We make use of tempfile::NamedTempFile to ensure that
     /// local files that are created during a test get removed
     /// afterwards.
     use tempfile::NamedTempFile;
 
-    macro_rules! write_shm_header {
-        ($file:ident,
-         $magic_0:literal,
-         $magic_1:literal,
-         $segsize:literal,
-         $version:literal,
-         $generation:literal) => {
-            $file
-                .write_u32::<NativeEndian>($magic_0)
-                .expect("Write failed magic_0");
-            $file
-                .write_u32::<NativeEndian>($magic_1)
-                .expect("Write failed magic_1");
-            $file
-                .write_u32::<NativeEndian>($segsize)
-                .expect("Write failed segsize");
-            $file
-                .write_u16::<NativeEndian>($version)
-                .expect("Write failed version");
-            $file
-                .write_u16::<NativeEndian>($generation)
-                .expect("Write failed generation");
-            $file.sync_all().expect("Sync to disk failed");
-        };
+    /// Segment size matching exactly the size of a `ShmHeader`.
+    const SEGSIZE: u32 = 16;
+    /// Version word of the V3 layout (min=3, max=3).
+    const VERSION_V3: u16 = 0x0303;
+    /// An even, non-zero generation.
+    const GENERATION: u16 = 2;
+
+    /// Write a header with the given fields to a temporary file and read it back with
+    /// `ShmHeader::read`.
+    fn write_and_read(
+        magic: [u32; 2],
+        segsize: u32,
+        version: u16,
+        generation: u16,
+    ) -> Result<ShmHeader, ShmError> {
+        let tempfile = NamedTempFile::new().expect("create clockbound file failed");
+        let temppath = tempfile.into_temp_path();
+        let mut file = OpenOptions::new()
+            .write(true)
+            .open(&temppath)
+            .expect("open clockbound file failed");
+        file.write_u32::<NativeEndian>(magic[0])
+            .expect("Write failed magic_0");
+        file.write_u32::<NativeEndian>(magic[1])
+            .expect("Write failed magic_1");
+        file.write_u32::<NativeEndian>(segsize)
+            .expect("Write failed segsize");
+        file.write_u16::<NativeEndian>(version)
+            .expect("Write failed version");
+        file.write_u16::<NativeEndian>(generation)
+            .expect("Write failed generation");
+        file.sync_all().expect("Sync to disk failed");
+
+        // The file is closed when dropped, after `ShmHeader::read` is done with its descriptor.
+        let file = File::open(&temppath).expect("open clockbound file for reading failed");
+        ShmHeader::read(file.as_raw_fd())
     }
 
     /// Assert that a file containing a valid header produces a valid ShmHeader
     #[test]
-    fn test_header_valid() {
-        let clockbound_shm_tempfile = NamedTempFile::new().expect("create clockbound file failed");
-        let clockbound_shm_temppath = clockbound_shm_tempfile.into_temp_path();
-        let clockbound_shm_path = clockbound_shm_temppath.to_str().unwrap();
-        let mut clockbound_shm_file = OpenOptions::new()
-            .write(true)
-            .open(clockbound_shm_path)
-            .expect("open clockbound file failed");
-        write_shm_header!(clockbound_shm_file, 0x414D5A4E, 0x43420200, 16, 2, 99);
+    fn valid() {
+        let header = write_and_read(SHM_MAGIC, SEGSIZE, VERSION_V3, 99).expect("SHM header read");
 
-        let path = CString::new(clockbound_shm_path).expect("CString failed");
-        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY) };
-
-        let reader = ShmHeader::read(fd).expect("SHM Reader read");
-
-        assert_eq!(reader.segsize.into_inner(), 16);
-        assert_eq!(reader.version.into_inner(), 2);
-        assert_eq!(reader.generation.into_inner(), 99);
+        assert_eq!(header.magic, SHM_MAGIC);
+        assert_eq!(header.segsize.into_inner(), SEGSIZE);
+        assert_eq!(header.version.into_inner(), VERSION_V3);
+        assert_eq!(header.generation.into_inner(), 99);
     }
 
     /// Assert that a file with a bad magic returns an error
     #[test]
-    fn test_header_bad_magic() {
-        let clockbound_shm_tempfile = NamedTempFile::new().expect("create clockbound file failed");
-        let clockbound_shm_temppath = clockbound_shm_tempfile.into_temp_path();
-        let clockbound_shm_path = clockbound_shm_temppath.to_str().unwrap();
-        let mut clockbound_shm_file = OpenOptions::new()
-            .write(true)
-            .open(clockbound_shm_path)
-            .expect("open clockbound file failed");
-        // magic numbers are bogus
-        write_shm_header!(clockbound_shm_file, 0xdeadbeef, 0x0badcafe, 16, 2, 99);
+    fn bad_magic() {
+        let header = write_and_read([0xdead_beef, 0x0bad_cafe], SEGSIZE, VERSION_V3, GENERATION);
 
-        let path = CString::new(clockbound_shm_path).expect("CString failed");
-        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY) };
-
-        assert!(ShmHeader::read(fd).is_err());
+        assert!(matches!(header, Err(ShmError::SegmentMalformed(_))));
     }
 
-    /// Assert that a file with a wrongly truncated header returns an error
+    /// Assert that a segment size smaller than the header returns an error
     #[test]
-    fn test_header_bad_segsize() {
-        let clockbound_shm_tempfile = NamedTempFile::new().expect("create clockbound file failed");
-        let clockbound_shm_temppath = clockbound_shm_tempfile.into_temp_path();
-        let clockbound_shm_path = clockbound_shm_temppath.to_str().unwrap();
-        let mut clockbound_shm_file = OpenOptions::new()
-            .write(true)
-            .open(clockbound_shm_path)
-            .expect("open clockbound file failed");
-        // segsize = 4 instead of 16
-        write_shm_header!(clockbound_shm_file, 0x414D5A4E, 0x43420200, 4, 2, 99);
+    fn bad_segsize() {
+        let header = write_and_read(SHM_MAGIC, 4, VERSION_V3, GENERATION);
 
-        let path = CString::new(clockbound_shm_path).expect("CString failed");
-        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY) };
-
-        assert!(ShmHeader::read(fd).is_err());
-    }
-
-    /// Assert that a file with a version number of 0 returns an error
-    #[test]
-    fn test_header_bad_version_zero() {
-        let clockbound_shm_tempfile = NamedTempFile::new().expect("create clockbound file failed");
-        let clockbound_shm_temppath = clockbound_shm_tempfile.into_temp_path();
-        let clockbound_shm_path = clockbound_shm_temppath.to_str().unwrap();
-        let mut clockbound_shm_file = OpenOptions::new()
-            .write(true)
-            .open(clockbound_shm_path)
-            .expect("open clockbound file failed");
-        // layout version is 0
-        write_shm_header!(clockbound_shm_file, 0x414D5A4E, 0x43420200, 16, 0, 99);
-
-        let path = CString::new(clockbound_shm_path).expect("CString failed");
-        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY) };
-
-        assert!(ShmHeader::read(fd).is_err());
-    }
-
-    /// Assert that a file with an unsupported version number (e.g. 9999)
-    /// returns an error.
-    #[test]
-    fn test_header_bad_version_unsupported() {
-        let clockbound_shm_tempfile = NamedTempFile::new().expect("create clockbound file failed");
-        let clockbound_shm_temppath = clockbound_shm_tempfile.into_temp_path();
-        let clockbound_shm_path = clockbound_shm_temppath.to_str().unwrap();
-        let mut clockbound_shm_file = OpenOptions::new()
-            .write(true)
-            .open(clockbound_shm_path)
-            .expect("open clockbound file failed");
-        // layout version is 9999
-        write_shm_header!(clockbound_shm_file, 0x414D5A4E, 0x43420200, 16, 9999, 99);
-
-        let path = CString::new(clockbound_shm_path).expect("CString failed");
-        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY) };
-
-        assert!(ShmHeader::read(fd).is_err());
+        assert!(matches!(header, Err(ShmError::SegmentMalformed(_))));
     }
 
     /// Assert that a file with a generation number of 0 returns an error
     #[test]
-    fn test_header_bad_generation() {
-        let clockbound_shm_tempfile = NamedTempFile::new().expect("create clockbound file failed");
-        let clockbound_shm_temppath = clockbound_shm_tempfile.into_temp_path();
-        let clockbound_shm_path = clockbound_shm_temppath.to_str().unwrap();
-        let mut clockbound_shm_file = OpenOptions::new()
-            .write(true)
-            .open(clockbound_shm_path)
-            .expect("open clockbound file failed");
-        // generation number is 0
-        write_shm_header!(clockbound_shm_file, 0x414D5A4E, 0x43420200, 16, 2, 0);
+    fn bad_generation() {
+        let header = write_and_read(SHM_MAGIC, SEGSIZE, VERSION_V3, 0);
 
-        let path = CString::new(clockbound_shm_path).expect("CString failed");
-        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY) };
+        assert!(matches!(header, Err(ShmError::SegmentNotInitialized(_))));
+    }
 
-        assert!(ShmHeader::read(fd).is_err());
+    /// Assert that the header accepts any structurally valid version word, including backward
+    /// compatible layouts newer than this implementation knows. Which layouts a reader supports is
+    /// checked by the reader, not the header.
+    #[rstest]
+    #[case::v2(0x0002)]
+    #[case::v3(0x0303)]
+    #[case::backward_compatible_v4(0x0304)]
+    #[case::backward_compatible_max(0x03ff)]
+    #[case::not_compatible_v4(0x0404)]
+    fn accepts_structurally_valid_version(#[case] version: u16) {
+        let header =
+            write_and_read(SHM_MAGIC, SEGSIZE, version, GENERATION).expect("SHM header read");
+
+        assert_eq!(header.version.into_inner(), version);
+    }
+
+    /// Assert that the header rejects version words that describe no layout: no maximum version or
+    /// a minimum version above the maximum version.
+    #[rstest]
+    #[case::zero(0x0000)]
+    #[case::no_max(0x0300)]
+    #[case::no_max_high_min(0xff00)]
+    #[case::inverted(0x0302)]
+    #[case::inverted_v4(0x0403)]
+    #[case::inverted_large(9999)] // 0x270f: min 39, max 15
+    fn rejects_structurally_invalid_version(#[case] version: u16) {
+        let header = write_and_read(SHM_MAGIC, SEGSIZE, version, GENERATION);
+
+        assert!(matches!(
+            header,
+            Err(ShmError::SegmentVersionNotSupported(_))
+        ));
     }
 }
