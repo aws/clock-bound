@@ -8,7 +8,6 @@ use crate::vmclock::shm::VMCLOCK_DEFAULT_PATH;
 use crate::vmclock::shm_reader::VMClockShmReader;
 use errno::Errno;
 use nix::sys::time::TimeSpec;
-use std::ffi::CString;
 use std::path::Path;
 
 /// The ClockBound Client
@@ -208,8 +207,7 @@ impl ClockBoundSHM {
             return Err(error);
         }
 
-        let shm_path = CString::new(clockbound_shm_path).expect("CString::new failed");
-        let shm_reader = ShmReader::new(shm_path.as_c_str())?;
+        let shm_reader = ShmReader::new(Path::new(clockbound_shm_path))?;
 
         Ok(ClockBoundSHM {
             clockbound_shm_path: String::from(clockbound_shm_path),

@@ -1,6 +1,6 @@
 //! A snapshot of the ClockBound daemon shared memory segment, for `cbctl status`.
 
-use std::ffi::CString;
+use std::path::Path;
 
 use errno::Errno;
 use nix::sys::time::TimeSpec;
@@ -145,20 +145,7 @@ impl Snapshot {
         clockbound_shm_path: &str,
         vmclock_shm_path: &str,
     ) -> Result<Snapshot, SnapshotError> {
-        let Ok(shm_path) = CString::new(clockbound_shm_path) else {
-            return Err(SnapshotError::shm_unreadable(
-                clockbound_shm_path,
-                Error {
-                    kind: ErrorKind::Syscall,
-                    errno: Errno(libc::EINVAL),
-                    detail: format!(
-                        "Path to clockbound daemon shared memory segment contains a NUL byte: {clockbound_shm_path:?}"
-                    ),
-                },
-            ));
-        };
-
-        let mut reader = match ShmReader::new(shm_path.as_c_str()) {
+        let mut reader = match ShmReader::new(Path::new(clockbound_shm_path)) {
             Ok(reader) => reader,
             Err(ShmError::SyscallError(_, errno)) if errno.0 == libc::ENOENT => {
                 return Err(SnapshotError::shm_not_found(clockbound_shm_path));

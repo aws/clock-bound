@@ -1,8 +1,11 @@
 #![expect(clippy::cast_ptr_alignment, reason = "TODO COME BACK TO THIS")]
 
-use errno::{Errno, errno};
-use std::ffi::{CStr, c_void};
+use errno::Errno;
+use std::ffi::c_void;
+use std::fs::File;
 use std::mem::size_of;
+use std::os::fd::AsRawFd;
+use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{self, AtomicU16};
 
@@ -11,39 +14,6 @@ use crate::shm::{
     ClockErrorBound, ClockErrorBoundGeneric, ClockErrorBoundLayoutVersion, ClockErrorBoundV3,
     ShmError, syserror,
 };
-
-/// A guard tracking an open file descriptor.
-///
-/// Creating the `FdGuard` opens the file with read-only permission.
-/// The file descriptor is closed when the guard is dropped.
-struct FdGuard(i32);
-
-impl FdGuard {
-    /// Create a new `FdGuard`.
-    ///
-    /// Open a file at `path` and store the open file descriptor
-    fn new(path: &CStr) -> Result<Self, ShmError> {
-        // SAFETY: `path` is a valid C string.
-        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY) };
-        if fd < 0 {
-            return syserror!(format!("Failed to open file at {:?}", path));
-        }
-
-        Ok(FdGuard(fd))
-    }
-}
-
-impl Drop for FdGuard {
-    /// Drop the `FdGuard` and close the file descriptor it holds.
-    fn drop(&mut self) {
-        // SAFETY: Unsafe because this is a call into a C API, but this particular
-        // call is always safe.
-        unsafe {
-            let ret = libc::close(self.0);
-            assert!(ret == 0 || errno() == Errno(libc::EINTR));
-        }
-    }
-}
 
 /// A guard tracking an memory mapped file.
 ///
@@ -61,10 +31,10 @@ struct MmapGuard {
 impl MmapGuard {
     /// Create a new `MmapGuard`.
     ///
-    /// Map the open file descriptor held in the `FdGuard`.
-    fn new(fdguard: &FdGuard) -> Result<Self, ShmError> {
+    /// Map the open `file`. The mapping stays valid after `file` is closed.
+    fn new(file: &File) -> Result<Self, ShmError> {
         // Read the header so we know how much to map in memory.
-        let header = ShmHeader::read(fdguard.0)?;
+        let header = ShmHeader::read(file.as_raw_fd())?;
 
         // This consumes the segsize, but we only needed the header for validation and extracting
         // the segment size. So the move is fine here.
@@ -77,7 +47,7 @@ impl MmapGuard {
                 segsize,
                 libc::PROT_READ,
                 libc::MAP_SHARED,
-                fdguard.0,
+                file.as_raw_fd(),
                 0,
             )
         };
@@ -197,7 +167,7 @@ impl ShmReader {
     /// On error, returns an appropriate `Errno`. If the content of the segment
     /// is uninitialized, unparseable, or otherwise malformed, EPROTO will be
     /// returned.
-    pub fn new(path: &CStr) -> Result<ShmReader, ShmError> {
+    pub fn new(path: &Path) -> Result<ShmReader, ShmError> {
         // Map the segment, with explicit pointers to fields
         let (mmap_guard, version, generation, ceb_shm) = ShmReader::map_segment(path)?;
 
@@ -219,7 +189,7 @@ impl ShmReader {
     /// On error, returns an appropriate `Errno`. If the content of the segment
     /// is uninitialized, unparseable, or otherwise malformed, EPROTO will be
     /// returned.
-    pub fn new_with_max_version_unchecked(path: &CStr) -> Result<(ShmReader, u16), ShmError> {
+    pub fn new_with_max_version_unchecked(path: &Path) -> Result<(ShmReader, u16), ShmError> {
         // Map the segment, with explicit pointers to fields
         let (mmap_guard, version, generation, ceb_shm) = ShmReader::map_segment(path)?;
 
@@ -254,7 +224,7 @@ impl ShmReader {
     ///
     /// Returns `ShmError` if the path is not found, the file cannot be open or sanity checks fail.
     fn map_segment(
-        path: &CStr,
+        path: &Path,
     ) -> Result<
         (
             MmapGuard,
@@ -264,8 +234,16 @@ impl ShmReader {
         ),
         ShmError,
     > {
-        let fdguard = FdGuard::new(path)?;
-        let mmap_guard = MmapGuard::new(&fdguard)?;
+        let file = File::open(path).map_err(|error| {
+            // An `io::Error` has no OS error code when it was raised before reaching the kernel,
+            // e.g. a path containing a NUL byte.
+            let errno = Errno(error.raw_os_error().unwrap_or(libc::EINVAL));
+            ShmError::SyscallError(
+                format!("Failed to open file at {}: {error}", path.display()),
+                errno,
+            )
+        })?;
+        let mmap_guard = MmapGuard::new(&file)?;
 
         // Create a cursor to pick the addresses of the various elements of interest in the shared
         // memory segment.
@@ -428,10 +406,10 @@ mod t_reader {
     use byteorder::{NativeEndian, WriteBytesExt};
     use bytes::BufMut;
     use nix::sys::time::TimeSpec;
-    use std::ffi::CString;
     use std::fs::OpenOptions;
     use std::io::Seek;
     use std::io::Write;
+    use std::path::Path;
     /// We make use of tempfile::NamedTempFile to ensure that
     /// local files that are created during a test get removed
     /// afterwards.
@@ -495,7 +473,6 @@ mod t_reader {
     #[test]
     fn reader_new_rejects_shm_v2() {
         use crate::shm::{ShmWrite, ShmWriter};
-        use std::path::Path;
 
         let clockbound_shm_tempfile = NamedTempFile::new().expect("create clockbound file failed");
         let clockbound_shm_temppath = clockbound_shm_tempfile.into_temp_path();
@@ -511,14 +488,14 @@ mod t_reader {
                 .as_of(TimeSpec::new(1, 0))
                 .build(ClockErrorBoundLayoutVersion::V2),
         );
-        let path = CString::new(clockbound_shm_path).expect("CString failed");
+        let path = Path::new(clockbound_shm_path);
 
         assert!(matches!(
-            ShmReader::new(&path),
+            ShmReader::new(path),
             Err(ShmError::SegmentVersionNotSupported(_))
         ));
         assert!(matches!(
-            ShmReader::new_with_max_version_unchecked(&path),
+            ShmReader::new_with_max_version_unchecked(path),
             Err(ShmError::SegmentVersionNotSupported(_))
         ));
     }
@@ -556,8 +533,8 @@ mod t_reader {
         // size_of::<ShmHeader>() (16) + size_of::<ClockErrorBoundV3>() (88) == 104.
         write_segment_bytes(clockbound_shm_path, 104, &body);
 
-        let path = CString::new(clockbound_shm_path).expect("CString failed");
-        let reader = ShmReader::new(&path).expect("Failed to create ShmReader");
+        let path = Path::new(clockbound_shm_path);
+        let reader = ShmReader::new(path).expect("Failed to create ShmReader");
 
         let version = unsafe { &*reader.version };
         let generation = unsafe { &*reader.generation };
@@ -593,8 +570,8 @@ mod t_reader {
             0
         );
 
-        let path = CString::new(clockbound_shm_path).expect("CString failed");
-        let result = ShmReader::new(&path);
+        let path = Path::new(clockbound_shm_path);
+        let result = ShmReader::new(path);
 
         // Assert that creating a reader on an unsupported shared memory segment version
         // returns Err(ShmError::SegmentVersionNotSupported).
@@ -629,8 +606,8 @@ mod t_reader {
             0
         );
 
-        let path = CString::new(clockbound_shm_path).expect("CString failed");
-        let mut reader = ShmReader::new(&path).expect("Failed to create ShmReader");
+        let path = Path::new(clockbound_shm_path);
+        let mut reader = ShmReader::new(path).expect("Failed to create ShmReader");
         let version = unsafe { &*reader.version };
         assert_eq!(version.load(atomic::Ordering::Relaxed), 0x0303);
 
@@ -680,8 +657,8 @@ mod t_reader {
         // size_of::<ShmHeader>() (16) + size_of::<ClockErrorBoundV3>() (88) == 104.
         write_segment_bytes(clockbound_shm_path, 104, &body);
 
-        let path = CString::new(clockbound_shm_path).expect("CString failed");
-        let mut reader = ShmReader::new(&path).expect("Failed to create ShmReader");
+        let path = Path::new(clockbound_shm_path);
+        let mut reader = ShmReader::new(path).expect("Failed to create ShmReader");
         assert!(reader.snapshot().is_ok());
 
         // Rewrite the version word to the V2 layout (V2 segments carry min=0, max=2), with a new
@@ -742,8 +719,8 @@ mod t_reader {
         body.put_u16_ne(2);
         write_segment_bytes(clockbound_shm_path, 104, &body);
 
-        let path = CString::new(clockbound_shm_path).expect("CString failed");
-        let mut reader = ShmReader::new(&path).expect("Failed to create ShmReader");
+        let path = Path::new(clockbound_shm_path);
+        let mut reader = ShmReader::new(path).expect("Failed to create ShmReader");
         assert!(reader.snapshot().is_ok());
 
         // Rewrite the version word to (min=3, max=4), with a new generation so the reader cannot
@@ -833,8 +810,8 @@ mod t_reader {
         // size_of::<ShmHeader>() (16) + size_of::<ClockErrorBoundV3>() (88) == 104.
         write_segment_bytes(clockbound_shm_path, 104, &body);
 
-        let path = CString::new(clockbound_shm_path).expect("CString failed");
-        let mut reader = ShmReader::new(&path).expect("Failed to create ShmReader");
+        let path = Path::new(clockbound_shm_path);
+        let mut reader = ShmReader::new(path).expect("Failed to create ShmReader");
         let snapshot = *reader.snapshot().expect("snapshot failed");
 
         let ClockErrorBound::V3(ceb) = snapshot else {

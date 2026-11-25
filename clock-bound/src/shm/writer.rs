@@ -1,7 +1,7 @@
 #![expect(clippy::cast_ptr_alignment, reason = "TODO COME BACK TO THIS")]
 
 use byteorder::{NativeEndian, WriteBytesExt};
-use std::ffi::{CString, c_void};
+use std::ffi::c_void;
 use std::io::Error;
 use std::mem::size_of;
 use std::path::Path;
@@ -10,7 +10,6 @@ use std::{fs, ptr};
 
 use std::io::Seek;
 use std::io::Write;
-use std::os::unix::ffi::OsStrExt;
 
 use crate::shm::reader::ShmReader;
 use crate::shm::shm_header::{CLOCKBOUND_SHM_LATEST_VERSION, SHM_MAGIC, ShmHeader};
@@ -165,14 +164,7 @@ impl ShmWriter {
     ///
     /// The segment is usable if it can be opened at `path` and it can be read by a `ShmReader`.
     fn is_usable_segment(path: &Path) -> Result<(), ShmError> {
-        let path_cstring = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
-            ShmError::SegmentNotInitialized(format!(
-                "SHM segment path is not a valid C string [{}]",
-                path.to_string_lossy()
-            ))
-        })?;
-
-        match ShmReader::new_with_max_version_unchecked(path_cstring.as_c_str()) {
+        match ShmReader::new_with_max_version_unchecked(path) {
             Ok((_reader, max_version)) => {
                 if max_version == CLOCKBOUND_SHM_LATEST_VERSION {
                     Ok(())
@@ -431,8 +423,8 @@ mod test {
         writer.write(&ceb);
 
         // Read it back into a snapshot
-        let path = CString::new(clockbound_shm_path).expect("CString failed");
-        let mut reader = ShmReader::new(&path).expect("Failed to create ShmReader");
+        let path = Path::new(clockbound_shm_path);
+        let mut reader = ShmReader::new(path).expect("Failed to create ShmReader");
         let snapshot = reader
             .snapshot()
             .expect("Failed to take a clock error bound snapshot");
@@ -466,8 +458,8 @@ mod test {
         writer.write(&ceb);
 
         // Read it back into a snapshot
-        let path = CString::new(clockbound_shm_path).expect("CString failed");
-        let mut reader = ShmReader::new(&path).expect("Failed to create ShmReader");
+        let path = Path::new(clockbound_shm_path);
+        let mut reader = ShmReader::new(path).expect("Failed to create ShmReader");
         let snapshot = reader
             .snapshot()
             .expect("Failed to take a clock error bound snapshot");
