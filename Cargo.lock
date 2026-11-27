@@ -2343,6 +2343,7 @@ dependencies = [
  "anyhow",
  "clap",
  "clock-bound",
+ "clock-bound-client",
  "errno",
  "indoc",
  "jsonschema",

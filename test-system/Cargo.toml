@@ -14,6 +14,7 @@ version.workspace = true
 [dependencies]
 anyhow = "1"
 clock-bound = { path = "../clock-bound" }
+clock-bound-client = "2"
 clap = { version = "4", features = ["derive"] }
 indoc = "2"
 nix = { version = "0.26", features = ["feature", "time", "signal"] }

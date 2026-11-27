@@ -11,6 +11,7 @@ pub mod runtime_demo;
 pub mod shmv3_error_bound_validation;
 pub mod system_clock;
 pub mod v2_client;
+pub mod v2_client_migration;
 pub mod v3_client;
 
 /// Every test this binary can run.
@@ -32,8 +33,10 @@ pub enum Commands {
     SystemClock(system_clock::Args),
     /// Stop chronyd, run ClockBound, show `cbctl status`, then restore chronyd.
     RuntimeDemo(runtime_demo::Args),
+    /// Test the published ClockBound 2.x client crate across daemon start, stop, and restart.
+    V2Client(v2_client::Args),
     /// Read the clock through the ClockBound 2.x client API names.
-    V2Client,
+    V2ClientMigration,
     /// Test the ClockBound 3.x client API across daemon start, stop, and restart.
     V3Client(v3_client::Args),
 }

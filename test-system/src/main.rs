@@ -2,7 +2,7 @@
 use clap::Parser;
 use test_system::command::{
     Commands, cbctl_sources, cbctl_status, cbctl_waitsync, configuration, log_schema, runtime_demo,
-    shmv3_error_bound_validation, system_clock, v2_client, v3_client,
+    shmv3_error_bound_validation, system_clock, v2_client, v2_client_migration, v3_client,
 };
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
@@ -27,7 +27,8 @@ fn main() -> anyhow::Result<()> {
         Commands::Shmv3ErrorBoundValidation(args) => shmv3_error_bound_validation::run(&args),
         Commands::SystemClock(args) => system_clock::run(&args),
         Commands::RuntimeDemo(args) => runtime_demo::run(&args),
-        Commands::V2Client => v2_client::run(),
+        Commands::V2Client(args) => v2_client::run(&args),
+        Commands::V2ClientMigration => v2_client_migration::run(),
         Commands::V3Client(args) => v3_client::run(&args),
     }
 }

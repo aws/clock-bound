@@ -17,7 +17,8 @@ tests rather than imported from the daemon's code.
 |---|---|---|
 | [`shmv3-error-bound-validation`](#shmv3-error-bound-validation) | The error bounds ClockBound advertises in SHMv3 contain true time, checked against an NTP-disciplined `CLOCK_REALTIME` | yes |
 | [`configuration`](#configuration) | The daemon's configuration handling | yes |
-| [`v2-client`](#v2-client) | The ClockBound 2.x client API names still compile and work | compile check only |
+| [`v2-client`](#v2-client) | The published ClockBound 2.x client crate (`clock-bound-client` 2.x) | yes |
+| [`v2-client-migration`](#v2-client-migration) | The ClockBound 2.x client API names still compile and work | compile check only |
 | `cbctl-sources` | The `cbctl sources` command | placeholder |
 | `cbctl-status` | The `cbctl status` command | placeholder |
 | `cbctl-waitsync` | The `cbctl waitsync` command | placeholder |
@@ -169,7 +170,7 @@ test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
 
 Pass `--clockbound <path>` to run against a daemon binary built elsewhere.
 
-## v2-client
+## v2-client-migration
 
 Uses the ClockBound 2.x client API names from `clock_bound::client`
 (`ClockBoundClient`, `ClockBoundError`, `ClockBoundErrorKind`, `ClockBoundNowResult`,
@@ -196,16 +197,29 @@ VMClock kernel driver installed.
 
 ```sh
 cd target/release/
-./test-system v2-client
+./test-system v2-client-migration
 ```
 
 The output should look something like the following:
 
 ```sh
-$ ./test-system v2-client
-2024-03-07T19:34:00.475Z  INFO test_system::command::v2_client: clockbound now: true time is within [earliest, latest] seconds since Jan 1 1970 earliest=1709840040.474890494 latest=1709840040.475674190 clock_status=Synchronized
-2024-03-07T19:34:08.634Z  INFO test_system::command::v2_client: timed calls to clockbound now duration_seconds=8.158869083999999 call_count=100000000 tps=12256600
+$ ./test-system v2-client-migration
+2024-03-07T19:34:00.475Z  INFO test_system::command::v2_client_migration: clockbound now: true time is within [earliest, latest] seconds since Jan 1 1970 earliest=1709840040.474890494 latest=1709840040.475674190 clock_status=Synchronized
+2024-03-07T19:34:08.634Z  INFO test_system::command::v2_client_migration: timed calls to clockbound now duration_seconds=8.158869083999999 call_count=100000000 tps=12256600
 ```
+
+## v2-client
+
+Tests the published ClockBound 2.x client crate (`clock-bound-client` 2.x,
+`ClockBoundClient`) against a daemon that the test starts and stops itself. It stops
+chronyd, then checks in order that:
+
+1. `ClockBoundClient::new` fails with `SegmentNotInitialized` before the daemon has ever run.
+2. `ClockBoundClient::new` succeeds within 2 seconds of the daemon starting.
+3. Within 2 seconds of the client being created, reads return `Synchronized`. Reads
+   continue to return `Synchronized` while the daemon runs.
+4. After the daemon is stopped, reads keep succeeding and return `Synchronized` until
+   they return `FreeRunning`. That must happen within 5 seconds of the stop.
 
 ## v3-client
 
@@ -217,7 +231,8 @@ starts and stops itself. It stops chronyd, then checks in order that:
 3. While the daemon runs, reads return `Synchronized`.
 4. After the daemon is stopped, reads keep succeeding and return `Synchronized` until
    they return `FreeRunning`. That must happen within 60 seconds of the stop.
-5. After the daemon is started again, reads on the same client return `Synchronized`.
+5. Within 2 seconds of the daemon starting again, reads on the same client return
+   `Synchronized`. Reads continue to return `Synchronized` while the daemon runs.
 
 chronyd is started again when the test ends, whether it passes or fails. A failed check
 exits with code 1. Before it starts, the test deletes `/var/run/clockbound/shm0`,
