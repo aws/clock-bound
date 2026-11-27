@@ -19,7 +19,7 @@ pub mod v3_client;
 pub enum Commands {
     /// Test the `cbctl sources` command. Not implemented yet.
     CbctlSources(cbctl_sources::Args),
-    /// Test the `cbctl status` command. Not implemented yet.
+    /// Test the `cbctl status` command.
     CbctlStatus(cbctl_status::Args),
     /// Test the `cbctl waitsync` command. Not implemented yet.
     CbctlWaitsync(cbctl_waitsync::Args),

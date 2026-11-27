@@ -105,8 +105,24 @@ jobs:
         uses: actions/download-artifact@v5
         with:
           name: clockbound
-      - run: chmod +x test-system clockbound
-      - run: ./test-system cbctl-status --help
+      - name: Download cbctl artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: cbctl
+      - run: chmod +x test-system clockbound cbctl
+      - name: Run cbctl status test
+        run: |
+          sudo ./test-system cbctl-status \
+            --clockbound ./clockbound \
+            --cbctl ./cbctl \
+            --verbose
+      - name: Upload clockbound log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cbctl-status-clockbound-log
+          path: clockbound.log
+          if-no-files-found: ignore
 
   system_clock_tests:
     name: system_clock_tests

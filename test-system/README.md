@@ -20,7 +20,7 @@ tests rather than imported from the daemon's code.
 | [`v2-client`](#v2-client) | The published ClockBound 2.x client crate (`clock-bound-client` 2.x) | yes |
 | [`v2-client-migration`](#v2-client-migration) | The ClockBound 2.x client API names still compile and work | compile check only |
 | `cbctl-sources` | The `cbctl sources` command | placeholder |
-| `cbctl-status` | The `cbctl status` command | placeholder |
+| [`cbctl-status`](#cbctl-status) | The `cbctl status` command | yes |
 | `cbctl-waitsync` | The `cbctl waitsync` command | placeholder |
 | `log-schema` | The daemon's log files match their schema | placeholder |
 | `system-clock` | How the daemon interacts with the system clock | placeholder |
@@ -208,6 +208,24 @@ $ ./test-system v2-client-migration
 2024-03-07T19:34:08.634Z  INFO test_system::command::v2_client_migration: timed calls to clockbound now duration_seconds=8.158869083999999 call_count=100000000 tps=12256600
 ```
 
+## cbctl-status
+
+Tests the `cbctl status` command against a daemon that the test starts itself. It stops
+chronyd, then checks in order that:
+
+1. Before the daemon has ever run, `cbctl status` exits with code 1 and reports on stderr
+   that the shared memory segment was not found.
+2. Within 2 seconds of the daemon starting, `cbctl status` exits with code 0 and
+   prints nothing to stderr.
+3. Its output has the layout of a valid clock status: every line in order, labels aligned,
+   and each value in its rendered format. The layout of any clock status (`SYNCHRONIZED`,
+   `FREE_RUNNING`, `DISRUPTED` or `UNKNOWN`) is accepted. The values are not checked.
+
+chronyd is started again when the test ends, whether it passes or fails. A failed check
+exits with code 1. Before it starts, the test deletes `/var/run/clockbound/shm0`,
+`/var/run/clockbound/shm1`, and the daemon log directory (`--log-directory`, default
+`/var/log/clockbound`).
+
 ## v2-client
 
 Tests the published ClockBound 2.x client crate (`clock-bound-client` 2.x,
@@ -233,11 +251,6 @@ starts and stops itself. It stops chronyd, then checks in order that:
    they return `FreeRunning`. That must happen within 60 seconds of the stop.
 5. Within 2 seconds of the daemon starting again, reads on the same client return
    `Synchronized`. Reads continue to return `Synchronized` while the daemon runs.
-
-chronyd is started again when the test ends, whether it passes or fails. A failed check
-exits with code 1. Before it starts, the test deletes `/var/run/clockbound/shm0`,
-`/var/run/clockbound/shm1`, and the daemon log directory (`--log-directory`, default
-`/var/log/clockbound`).
 
 ## Logging
 
