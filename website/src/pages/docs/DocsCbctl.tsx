@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import DocsLayout from '../../components/DocsLayout';
 import AnchorHeading from '../../components/AnchorHeading';
+import DocTable from '../../components/DocTable';
 import TerminalWindow from '../../components/TerminalWindow';
 
 const statusExample = `Clock status                  SYNCHRONIZED
@@ -18,6 +19,13 @@ Last clock sync               2026-09-29T17:42:00.694821000Z  (2s ago)
   Valid until                 2026-09-29T17:58:40.694821000Z  (16m 38s left)
 
 Disruption support            On`;
+
+const sourcesExample = `SOURCE               TYPE  STATUS        SELECTED    LATENCY  SOURCE_CLOCK_ERROR_BOUND  POLL  RESPONSES/REQUESTS
+/dev/ptp0            phc   SYNCHRONIZED  1h 12m ago   2.5 us                     21 us  0.5s  18240/18240
+169.254.169.123:123  ntp   SYNCHRONIZED  selected     141 us                   30.1 us    2s  4558/4562
+192.0.2.1:123        ntp   UNKNOWN       never             —                         —   16s  0/64
+
+[ Snapshot from 2026-07-16T14:34:00Z (21s ago) ]`;
 
 export default function DocsCbctl() {
   return (
@@ -185,6 +193,102 @@ export default function DocsCbctl() {
           <code>--log-dir DIR</code>: the directory containing the daemon&apos;s{' '}
           <code>sources.log</code> file. Defaults to{' '}
           <code>/var/log/clockbound</code>.
+        </li>
+      </ul>
+
+      <AnchorHeading level={3} id="sources-example">Example output</AnchorHeading>
+      <TerminalWindow title="output" code={sourcesExample} />
+      <p>
+        Each row is one source from the latest snapshot in{' '}
+        <code>sources.log</code>, which the daemon writes every 60 seconds.
+      </p>
+
+      <AnchorHeading level={3} id="sources-columns">Columns</AnchorHeading>
+      <DocTable
+        headers={['Column', 'Sources log field', 'Description']}
+        rows={[
+          [
+            <strong>SOURCE</strong>,
+            <code>identifier</code>,
+            'Network address of the NTP server (ip:port) or filepath of the PHC device',
+          ],
+          [
+            <strong>TYPE</strong>,
+            <code>type</code>,
+            <>
+              Source type: <code>ntp</code>, or <code>phc</code>
+            </>,
+          ],
+          [
+            <strong>STATUS</strong>,
+            <code>health.status</code>,
+            <>
+              The inferred status of the upstream source clock:{' '}
+              <code>SYNCHRONIZED</code>, <code>FREE_RUNNING</code>, or{' '}
+              <code>UNKNOWN</code>. See{' '}
+              <Link to="/docs/daemon/logging/sources#status">Status</Link>.
+            </>,
+          ],
+          [
+            <strong>SELECTED</strong>,
+            <>
+              <code>health.selected_at</code>,{' '}
+              <code>health.deselected_at</code>
+            </>,
+            <>
+              <code>selected</code> if the source is currently selected;{' '}
+              <code>&lt;age&gt; ago</code> if it was selected before, where the
+              age is the time since it was last deselected; <code>never</code>{' '}
+              if it has never been selected.
+            </>,
+          ],
+          [
+            <strong>LATENCY</strong>,
+            <code>stats.latency_ns.median</code>,
+            'Median sample read latency over the stats window',
+          ],
+          [
+            <strong>SOURCE_CLOCK_ERROR_BOUND</strong>,
+            <code>stats.source_clock_error_bound_ns.median</code>,
+            'Median source clock error bound over the stats window',
+          ],
+          [
+            <strong>POLL</strong>,
+            <code>poll_interval_sec</code>,
+            'How often this source is polled, in seconds',
+          ],
+          [
+            <strong>RESPONSES/REQUESTS</strong>,
+            <>
+              <code>stats.responses</code>, <code>stats.requests</code>
+            </>,
+            'Responses received and requests sent since the daemon started',
+          ],
+        ]}
+      />
+
+      <AnchorHeading level={3} id="sources-snapshot-age">Snapshot age</AnchorHeading>
+      <p>
+        The footer shows when the snapshot was taken and how long ago. If the
+        snapshot is more than 120 seconds old (two snapshot periods), a warning
+        follows:
+      </p>
+      <TerminalWindow
+        title="output"
+        code={`[ Snapshot from 2026-07-16T14:34:00Z (25m ago) ]
+[ WARNING: snapshot is 25m old - clockbound daemon appears to have stopped logging ]`}
+      />
+
+      <AnchorHeading level={3} id="sources-exit-codes">Exit codes</AnchorHeading>
+      <ul>
+        <li>
+          <code>0</code>: the latest snapshot was read and displayed, even if it
+          is stale.
+        </li>
+        <li>
+          <code>1</code>: <code>sources.log</code> was not found or could not be
+          read, contains no snapshot, or its latest snapshot could not be
+          parsed.
         </li>
       </ul>
     </DocsLayout>
