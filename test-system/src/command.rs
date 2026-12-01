@@ -29,7 +29,8 @@ pub enum Commands {
     LogSchema(log_schema::Args),
     /// Validate ClockBound SHM bounds vs system clock.
     Shmv3ErrorBoundValidation(shmv3_error_bound_validation::Args),
-    /// Test how the daemon interacts with the system clock. Not implemented yet.
+    /// Test how the daemon corrects the system clock at startup: it steps large offsets and
+    /// slews small ones.
     SystemClock(system_clock::Args),
     /// Stop chronyd, run ClockBound, show `cbctl status`, then restore chronyd.
     RuntimeDemo(runtime_demo::Args),

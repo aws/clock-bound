@@ -23,7 +23,7 @@ tests rather than imported from the daemon's code.
 | [`cbctl-status`](#cbctl-status) | The `cbctl status` command | yes |
 | `cbctl-waitsync` | The `cbctl waitsync` command | placeholder |
 | `log-schema` | The daemon's log files match their schema | placeholder |
-| `system-clock` | How the daemon interacts with the system clock | placeholder |
+| [`system-clock`](#system-clock) | At startup, the daemon steps large clock offsets and slews small ones | yes |
 | [`v3-client`](#v3-client) | The ClockBound 3.x client API | yes |
 
 ## Running in CI
@@ -38,13 +38,18 @@ testing of clockbound daemons.
 Run the following command to build the test binary.
 
 ```sh
-cargo build --release -p test-system
+cargo build --profile test-release -p test-system
 ```
 
-The build artifact is `./target/release/test-system`. List the subcommands with:
+`test-system` refuses to run a test in a build that aborts on panic, such as
+`--release`: tests that stop chronyd or move the clock restore the host only on
+unwind.
+
+The build artifact is `./target/test-release/test-system`. List the subcommands
+with:
 
 ```sh
-./target/release/test-system --help
+./target/test-release/test-system --help
 ```
 
 ## shmv3-error-bound-validation
@@ -82,7 +87,7 @@ before.earliest <= CLOCK_REALTIME <= after.latest
 
 ```sh
 # Build the test binary
-cargo build --release -p test-system
+cargo build --profile test-release -p test-system
 
 # Build clockbound with side-by-side mode
 cargo build --bin clockbound --features "daemon,test-side-by-side" --release
@@ -95,7 +100,7 @@ cargo build --bin clockbound --features "daemon,test-side-by-side" --release
 sudo ./target/release/clockbound &
 
 # Run the test (5 minute measurement, 10s warmup)
-./target/release/test-system shmv3-error-bound-validation \
+./target/test-release/test-system shmv3-error-bound-validation \
   --sampling-loop-duration 300 \
   --warmup-secs 10
 ```
@@ -136,21 +141,21 @@ None.
 ### Running
 
 ```sh
-cargo build --release -p test-system
+cargo build --profile test-release -p test-system
 cargo build --release --bin clockbound --features daemon
 ```
 
 The build artifacts should show up at
 
 ```
-./target/release/test-system
+./target/test-release/test-system
 ./target/release/clockbound
 ```
 
 You can run the command like below, and the output should look similar:
 
 ```
-➜  ./target/release/test-system configuration --clockbound ./target/release/clockbound
+➜  ./target/test-release/test-system configuration --clockbound ./target/release/clockbound
 
 running 10 tests
 test missing_file_is_reported_on_stderr                 ... ok
@@ -196,7 +201,7 @@ VMClock kernel driver installed.
 ### Running
 
 ```sh
-cd target/release/
+cd target/test-release/
 ./test-system v2-client-migration
 ```
 
@@ -238,6 +243,47 @@ chronyd, then checks in order that:
    continue to return `Synchronized` while the daemon runs.
 4. After the daemon is stopped, reads keep succeeding and return `Synchronized` until
    they return `FreeRunning`. That must happen within 5 seconds of the stop.
+
+## system-clock
+
+Injects a step into `CLOCK_REALTIME`, starts a fresh daemon, and checks that the
+daemon steps ±450 ms offsets and slews ±75 ms ones, then brings the clock inside
+the client's error bound and within 1 ms of its midpoint. The first failure
+stops the run, and so do Ctrl-C, SIGTERM and SIGHUP (SIGKILL skips the cleanup).
+Each case's daemon logs are copied to `system-clock/<case>/`.
+
+The test sees the daemon from outside. It compares the daemon's step with the
+injected step within a tolerance, and gives the clock time to get inside the
+bound, since the daemon steps with its initial clock parameters and each check
+uses the client's latest bound.
+
+### system-clock prerequisites
+
+- A disposable EC2 instance, and root. The test moves the clock, stops chronyd,
+  and deletes `/var/run/clockbound/shm0`, `shm1` and the daemon's log directory.
+- chronyd as the only time daemon, with ClockBound stopped. The test starts
+  chronyd again when it ends, which brings the clock back. With
+  `--restore-prior-chronyd-state`, a chronyd that was stopped stays stopped, so
+  the clock isn't brought back.
+- `test-system` built with `--profile test-release`, as "Building with Cargo"
+  explains.
+
+### Building system-clock
+
+```sh
+cargo build --release --bin clockbound --features daemon
+cargo build --profile test-release --bin test-system
+```
+
+### Running system-clock
+
+From the repository root, with a configuration that turns on
+`synchronization.log`:
+
+```sh
+sudo ./target/test-release/test-system system-clock \
+  --configuration clock-bound/assets/example-config-logging-only.toml
+```
 
 ## v3-client
 

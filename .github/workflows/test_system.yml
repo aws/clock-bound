@@ -138,8 +138,32 @@ jobs:
         uses: actions/download-artifact@v5
         with:
           name: clockbound
+      - name: Checkout example configurations
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: clock-bound/assets
+          path: repo
       - run: chmod +x test-system clockbound
-      - run: ./test-system system-clock --help
+      - name: Run system-clock test
+        run: |
+          sudo ./test-system system-clock \
+            --clockbound ./clockbound \
+            --configuration ./repo/clock-bound/assets/example-config-logging-only.toml \
+            --verbose
+      - name: Upload clockbound log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: system-clock-clockbound-log
+          path: clockbound.log
+          if-no-files-found: ignore
+      - name: Upload daemon logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: system-clock-daemon-logs
+          path: system-clock
+          if-no-files-found: ignore
 
   client_v2_tests:
     name: client_v2_tests

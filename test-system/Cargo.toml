@@ -24,7 +24,7 @@ tempfile = "3"
 libtest-mimic = "0.8"
 jsonschema = { version = "0.61", default-features = false }
 regex = "1"
-tokio = { version = "1", features = ["process", "time", "rt"] }
+tokio = { version = "1", features = ["process", "time", "rt", "macros", "signal"] }
 mockall_double = "0.3.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

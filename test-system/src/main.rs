@@ -18,6 +18,14 @@ struct Cli {
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     init_tracing();
+    // Tests that stop chronyd or move the clock restore the host in `Drop` guards, which run only
+    // on unwind.
+    if cfg!(panic = "abort") {
+        anyhow::bail!(
+            "this build aborts on panic, which would skip restoring the host if a test panics. \
+             Build test-system with --profile test-release"
+        );
+    }
     match cli.command {
         Commands::CbctlSources(args) => cbctl_sources::run(&args),
         Commands::CbctlStatus(args) => cbctl_status::run(&args),
