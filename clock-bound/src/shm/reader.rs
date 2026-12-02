@@ -9,11 +9,8 @@ use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{self, AtomicU16};
 
-use crate::shm::shm_header::{CLOCKBOUND_SHM_LATEST_VERSION, ShmHeader};
-use crate::shm::{
-    ClockErrorBound, ClockErrorBoundGeneric, ClockErrorBoundLayoutVersion, ClockErrorBoundV3,
-    ShmError, syserror,
-};
+use crate::shm::header::{CLOCKBOUND_SHM_LATEST_VERSION, ShmHeader};
+use crate::shm::{ClockErrorBoundGeneric, ClockErrorBoundV3, ShmError, syserror};
 
 /// A guard tracking an memory mapped file.
 ///
@@ -117,7 +114,7 @@ pub struct ShmReader {
     // writer to complete an update and allow to share a reference to this memory location
     // (avoiding some memory copy). Keeping a state here and sharing it with the caller makes the
     // ShmReader not thread safe.
-    snapshot_ceb: ClockErrorBound,
+    snapshot_ceb: ClockErrorBoundV3,
 
     // The value of the writer generation when the ceb snapshot was taken.
     snapshot_gen: u16,
@@ -171,15 +168,13 @@ impl ShmReader {
         // Map the segment, with explicit pointers to fields
         let (mmap_guard, version, generation, ceb_shm) = ShmReader::map_segment(path)?;
 
-        let shm_version = ClockErrorBoundLayoutVersion::try_from(CLOCKBOUND_SHM_LATEST_VERSION)?;
-
         Ok(ShmReader {
             _marker: std::marker::PhantomData,
             _guard: mmap_guard,
             version,
             generation,
             ceb_shm,
-            snapshot_ceb: ClockErrorBoundGeneric::builder().build(shm_version),
+            snapshot_ceb: ClockErrorBoundGeneric::builder().build_v3(),
             snapshot_gen: 0,
         })
     }
@@ -189,6 +184,9 @@ impl ShmReader {
     /// On error, returns an appropriate `Errno`. If the content of the segment
     /// is uninitialized, unparseable, or otherwise malformed, EPROTO will be
     /// returned.
+    ///
+    /// Only the writer, compiled for the daemon and tests, uses this to check an existing segment.
+    #[cfg(any(test, feature = "daemon"))]
     pub fn new_with_max_version_unchecked(path: &Path) -> Result<(ShmReader, u16), ShmError> {
         // Map the segment, with explicit pointers to fields
         let (mmap_guard, version, generation, ceb_shm) = ShmReader::map_segment(path)?;
@@ -199,9 +197,6 @@ impl ShmReader {
         let shm_version = shm_version.load(atomic::Ordering::Acquire);
         let max_version = shm_version & 0x00ff;
 
-        let current_version =
-            ClockErrorBoundLayoutVersion::try_from(CLOCKBOUND_SHM_LATEST_VERSION)?;
-
         Ok((
             ShmReader {
                 _marker: std::marker::PhantomData,
@@ -209,7 +204,7 @@ impl ShmReader {
                 version,
                 generation,
                 ceb_shm,
-                snapshot_ceb: ClockErrorBoundGeneric::builder().build(current_version),
+                snapshot_ceb: ClockErrorBoundGeneric::builder().build_v3(),
                 snapshot_gen: 0,
             },
             max_version,
@@ -298,7 +293,7 @@ impl ShmReader {
     /// updated without one of the thread knowing, leading to a incorrect clock error bond. The
     /// advantage are in terms of performance: less data copied, but also no locking, yielding or
     /// excessive retries.
-    pub fn snapshot(&mut self) -> Result<&ClockErrorBound, ShmError> {
+    pub fn snapshot(&mut self) -> Result<&ClockErrorBoundV3, ShmError> {
         // Atomically read the current version in the shared memory segment
         // SAFETY: `self.version` has been validated when creating the reader
         let version = unsafe { &*self.version };
@@ -375,7 +370,7 @@ impl ShmReader {
             // points `layout_size` bytes inside the mapped segment, and is aligned for the
             // concrete `#[repr(C)]` payload. `read_volatile` copies the payload out; the
             // generation check below confirms the read was not torn.
-            let snapshot = ClockErrorBound::V3(unsafe { self.ceb_shm.read_volatile() });
+            let snapshot = unsafe { self.ceb_shm.read_volatile() };
 
             // Confirm no update occurred during the read
             let second_gen = generation.load(atomic::Ordering::Acquire);
@@ -399,15 +394,13 @@ impl ShmReader {
 }
 
 #[cfg(test)]
-mod t_reader {
+mod test {
     use super::*;
-    use crate::shm::ClockStatus;
-    use crate::shm::shm_header::SHM_MAGIC;
-    use byteorder::{NativeEndian, WriteBytesExt};
+    use crate::shm::header::SHM_MAGIC;
+    use crate::shm::{ClockErrorBoundLayoutVersion, ClockStatus, ShmWrite, ShmWriter};
     use bytes::BufMut;
     use nix::sys::time::TimeSpec;
     use std::fs::OpenOptions;
-    use std::io::Seek;
     use std::io::Write;
     use std::path::Path;
     /// We make use of tempfile::NamedTempFile to ensure that
@@ -415,80 +408,31 @@ mod t_reader {
     /// afterwards.
     use tempfile::NamedTempFile;
 
-    macro_rules! write_memory_segment {
-        ($file:ident,
-         $magic_0:literal,
-         $magic_1:literal,
-         $segsize:literal,
-         $version:literal,
-         $generation:literal,
-         ($as_of_sec:literal, $as_of_nsec:literal),
-         ($void_after_sec:literal, $void_after_nsec:literal),
-         $bound_nsec:literal,
-         $max_drift: literal) => {
-            // Build the bound on clock error data
-            let ceb = ClockErrorBoundGeneric::builder()
-                .as_of(TimeSpec::new($as_of_sec, $as_of_nsec))
-                .void_after(TimeSpec::new($void_after_sec, $void_after_nsec))
-                .bound_nsec($bound_nsec)
-                .disruption_marker(0)
-                .max_drift_ppb($max_drift)
-                .clock_status(ClockStatus::Synchronized)
-                .clock_disruption_support_enabled(true)
-                .build(ClockErrorBoundLayoutVersion::V2);
-
-            // Convert the ceb struct into a slice so we can write it all out, fairly magic.
-            // Definitely needs the #[repr(C)] layout.
-            let slice = unsafe {
-                ::core::slice::from_raw_parts(
-                    (&ceb as *const ClockErrorBound) as *const u8,
-                    ::core::mem::size_of::<ClockErrorBound>(),
-                )
-            };
-
-            $file
-                .write_u32::<NativeEndian>($magic_0)
-                .expect("Write failed magic_0");
-            $file
-                .write_u32::<NativeEndian>($magic_1)
-                .expect("Write failed magic_1");
-            $file
-                .write_u32::<NativeEndian>($segsize)
-                .expect("Write failed segsize");
-            $file
-                .write_u16::<NativeEndian>($version)
-                .expect("Write failed version");
-            $file
-                .write_u16::<NativeEndian>($generation)
-                .expect("Write failed generation");
-            $file
-                .write_all(slice)
-                .expect("Write failed ClockErrorBound");
-            $file.sync_all().expect("Sync to disk failed");
-        };
-    }
-
-    /// Assert that the reader refuses a V2 segment, the layout the daemon writes for ClockBound
-    /// 2.x clients, including through the constructor that skips the minimum version check.
+    /// Assert that the reader refuses a segment as the daemon writes it for ClockBound 2.x clients
+    /// (V2 version word and V2 payload, which is smaller than a V3 segment), and returns the
+    /// version error instead of a malformed segment error or a crash. This includes the
+    /// constructor that skips the minimum version check.
     #[test]
     fn reader_new_rejects_shm_v2() {
-        use crate::shm::{ShmWrite, ShmWriter};
-
         let clockbound_shm_tempfile = NamedTempFile::new().expect("create clockbound file failed");
         let clockbound_shm_temppath = clockbound_shm_tempfile.into_temp_path();
         let clockbound_shm_path = clockbound_shm_temppath.to_str().unwrap();
+        let path = Path::new(clockbound_shm_path);
+
         let mut writer = ShmWriter::new(
-            Path::new(clockbound_shm_path),
+            path,
             ClockErrorBoundLayoutVersion::V2,
             ClockErrorBoundLayoutVersion::V2,
         )
-        .expect("Failed to create a writer");
+        .expect("create V2 writer");
         writer.write(
             &ClockErrorBoundGeneric::builder()
                 .as_of(TimeSpec::new(1, 0))
+                .void_after(TimeSpec::new(100, 0))
+                .bound_nsec(123)
+                .clock_status(ClockStatus::Synchronized)
                 .build(ClockErrorBoundLayoutVersion::V2),
         );
-        let path = Path::new(clockbound_shm_path);
 
         assert!(matches!(
             ShmReader::new(path),
@@ -553,22 +497,10 @@ mod t_reader {
         let clockbound_shm_tempfile = NamedTempFile::new().expect("create clockbound file failed");
         let clockbound_shm_temppath = clockbound_shm_tempfile.into_temp_path();
         let clockbound_shm_path = clockbound_shm_temppath.to_str().unwrap();
-        let mut clockbound_shm_file = OpenOptions::new()
-            .write(true)
-            .open(clockbound_shm_path)
-            .expect("open clockbound file failed");
-        write_memory_segment!(
-            clockbound_shm_file,
-            0x414D5A4E,
-            0x43420200,
-            400,
-            9999,
-            10,
-            (0, 0),
-            (0, 0),
-            123,
-            0
-        );
+        let mut body: Vec<u8> = Vec::new();
+        body.put_u16_ne(9999);
+        body.put_u16_ne(10);
+        write_segment_bytes(clockbound_shm_path, 104, &body);
 
         let path = Path::new(clockbound_shm_path);
         let result = ShmReader::new(path);
@@ -588,23 +520,11 @@ mod t_reader {
         let clockbound_shm_tempfile = NamedTempFile::new().expect("create clockbound file failed");
         let clockbound_shm_temppath = clockbound_shm_tempfile.into_temp_path();
         let clockbound_shm_path = clockbound_shm_temppath.to_str().unwrap();
-        let mut clockbound_shm_file = OpenOptions::new()
-            .write(true)
-            .open(clockbound_shm_path)
-            .expect("open clockbound file failed");
         // Initially, write the current supported version.
-        write_memory_segment!(
-            clockbound_shm_file,
-            0x414D5A4E,
-            0x43420200,
-            400,
-            0x0303,
-            10,
-            (0, 0),
-            (0, 0),
-            123,
-            0
-        );
+        let mut body: Vec<u8> = Vec::new();
+        body.put_u16_ne(0x0303);
+        body.put_u16_ne(10);
+        write_segment_bytes(clockbound_shm_path, 104, &body);
 
         let path = Path::new(clockbound_shm_path);
         let mut reader = ShmReader::new(path).expect("Failed to create ShmReader");
@@ -617,19 +537,10 @@ mod t_reader {
 
         // Update the shared memory segment so that the version number is an
         // unsupported number (e.g. 9999).
-        let _ = clockbound_shm_file.rewind();
-        write_memory_segment!(
-            clockbound_shm_file,
-            0x414D5A4E,
-            0x43420200,
-            400,
-            9999,
-            10,
-            (0, 0),
-            (0, 0),
-            123,
-            0
-        );
+        let mut body: Vec<u8> = Vec::new();
+        body.put_u16_ne(9999);
+        body.put_u16_ne(10);
+        write_segment_bytes(clockbound_shm_path, 104, &body);
 
         let version = unsafe { &*reader.version };
         assert_eq!(version.load(atomic::Ordering::Relaxed), 9999);
@@ -812,21 +723,18 @@ mod t_reader {
 
         let path = Path::new(clockbound_shm_path);
         let mut reader = ShmReader::new(path).expect("Failed to create ShmReader");
-        let snapshot = *reader.snapshot().expect("snapshot failed");
+        let ceb = *reader.snapshot().expect("snapshot failed");
 
-        let ClockErrorBound::V3(ceb) = snapshot else {
-            panic!("expected V3");
-        };
         assert_eq!(ceb.as_of_counter(), as_of_tsc);
-        assert_eq!(snapshot.as_of(), as_of);
-        assert_eq!(snapshot.void_after(), void_after);
+        assert_eq!(ceb.as_of(), as_of);
+        assert_eq!(ceb.void_after(), void_after);
         assert_eq!(ceb.period_frac, period_frac);
         assert_eq!(ceb.period_err_frac, period_err_frac);
-        assert_eq!(snapshot.bound_nsec(), bound_nsec);
-        assert_eq!(snapshot.disruption_marker(), disruption_marker,);
-        assert_eq!(snapshot.max_drift_ppb(), max_drift_ppb);
-        assert_eq!(snapshot.clock_status(), clock_status);
-        assert!(snapshot.clock_disruption_support_enabled(),);
+        assert_eq!(ceb.bound_nsec(), bound_nsec);
+        assert_eq!(ceb.disruption_marker(), disruption_marker,);
+        assert_eq!(ceb.max_drift_ppb(), max_drift_ppb);
+        assert_eq!(ceb.clock_status(), clock_status);
+        assert!(ceb.clock_disruption_support_enabled(),);
         assert_eq!(ceb.period_shift, period_shift);
         assert_eq!(ceb.period_err_shift, period_err_shift);
     }

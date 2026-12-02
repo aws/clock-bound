@@ -11,8 +11,8 @@ use std::{fs, ptr};
 use std::io::Seek;
 use std::io::Write;
 
+use crate::shm::header::{CLOCKBOUND_SHM_LATEST_VERSION, SHM_MAGIC, ShmHeader};
 use crate::shm::reader::ShmReader;
-use crate::shm::shm_header::{CLOCKBOUND_SHM_LATEST_VERSION, SHM_MAGIC, ShmHeader};
 use crate::shm::{
     ClockErrorBound, ClockErrorBoundLayoutVersion, ClockErrorBoundV2, ClockErrorBoundV3, ShmError,
 };
@@ -374,7 +374,7 @@ mod test {
     /// afterwards.
     use tempfile::NamedTempFile;
 
-    use crate::shm::shm_header::SHM_MAGIC;
+    use crate::shm::header::SHM_MAGIC;
     use crate::shm::{
         ClockErrorBound, ClockErrorBoundGeneric, ClockErrorBoundLayoutVersion, ClockStatus,
     };
@@ -429,7 +429,7 @@ mod test {
             .snapshot()
             .expect("Failed to take a clock error bound snapshot");
 
-        assert_eq!(*snapshot, ceb);
+        assert_eq!(ClockErrorBound::V3(*snapshot), ceb);
     }
 
     /// Assert that an existing memory mapped segment is wiped clean if dirty.
@@ -464,7 +464,7 @@ mod test {
             .snapshot()
             .expect("Failed to take a clock error bound snapshot");
 
-        assert_eq!(*snapshot, ceb);
+        assert_eq!(ClockErrorBound::V3(*snapshot), ceb);
     }
 
     /// Assert that an existing and valid segment is reused and updated.

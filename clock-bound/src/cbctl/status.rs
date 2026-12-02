@@ -2,12 +2,11 @@
 
 use std::path::Path;
 
-use errno::Errno;
 use nix::sys::time::TimeSpec;
 
 use crate::client_impl::VMClockSHM;
-use crate::shm::{ClockErrorBound, ShmError, ShmReader, TimeWindowWithCounter};
-use crate::{ClockStatus, Error, ErrorKind, TimeWindow};
+use crate::shm::{ShmError, ShmReader, TimeWindowWithCounter};
+use crate::{ClockStatus, Error, TimeWindow};
 
 mod output;
 
@@ -170,17 +169,6 @@ impl Snapshot {
             }
         };
 
-        let ClockErrorBound::V3(ceb_v3) = ceb else {
-            return Err(SnapshotError::shm_unreadable(
-                clockbound_shm_path,
-                Error {
-                    kind: ErrorKind::SegmentVersionNotSupported,
-                    errno: Errno(0),
-                    detail: String::from("The clockbound daemon shared memory segment is not V3"),
-                },
-            ));
-        };
-
         // The reader hands back its initial, empty snapshot while the daemon is in the middle of
         // a write (odd generation), or has wiped the segment since it was opened.
         if ceb.as_of() == TimeSpec::new(0, 0) {
@@ -190,7 +178,7 @@ impl Snapshot {
         let TimeWindowWithCounter {
             time_window,
             counter: now_counter,
-        } = ceb_v3
+        } = ceb
             .now_with_counter()
             .map_err(|error| SnapshotError::shm_unreadable(clockbound_shm_path, error))?;
 
@@ -215,12 +203,12 @@ impl Snapshot {
             now,
             now_counter,
             as_of: ceb.as_of(),
-            as_of_counter: ceb_v3.as_of_counter(),
+            as_of_counter: ceb.as_of_counter(),
             void_after: ceb.void_after(),
             bound_nsec: ceb.bound_nsec(),
             max_drift_ppb: ceb.max_drift_ppb(),
-            period: ceb_v3.period(),
-            period_err: ceb_v3.period_err(),
+            period: ceb.period(),
+            period_err: ceb.period_err(),
             disruption_support_enabled: ceb.clock_disruption_support_enabled(),
         })
     }
@@ -234,13 +222,16 @@ impl Snapshot {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::Client;
     use crate::daemon::io::tsc::read_timestamp_counter_begin;
-    use crate::shm::shm_header::ShmHeader;
-    use crate::shm::{ClockErrorBoundGeneric, ClockErrorBoundLayoutVersion, ShmWriter};
+    use crate::shm::header::ShmHeader;
+    use crate::shm::{
+        ClockErrorBound, ClockErrorBoundGeneric, ClockErrorBoundLayoutVersion, ShmWriter,
+    };
     use crate::vmclock::shm::VMClockShmBody;
     use crate::vmclock::shm_writer::VMClockShmWriter;
+    use crate::{Client, ErrorKind};
 
+    use errno::Errno;
     use std::fs::OpenOptions;
     use std::mem::offset_of;
     use std::path::Path;

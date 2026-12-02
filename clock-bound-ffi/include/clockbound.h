@@ -28,7 +28,10 @@ typedef enum clockbound_err_kind {
 	CLOCKBOUND_ERR_SEGMENT_NOT_INITIALIZED,
 	/* A shared memory segment is initialized but malformed. */
 	CLOCKBOUND_ERR_SEGMENT_MALFORMED,
-	/* The system clock and shared memory segment reads do match expected order. */
+	/*
+	 * Deprecated as of ClockBound 3 and no longer returned. Kept so the values of the other
+	 * variants are unchanged and existing code that names it still compiles.
+	 */
 	CLOCKBOUND_ERR_CAUSALITY_BREACH,
 	/* A shared memory segment has a version format that is not supported. */
 	CLOCKBOUND_ERR_SEGMENT_VERSION_NOT_SUPPORTED,

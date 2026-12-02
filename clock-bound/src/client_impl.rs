@@ -3,7 +3,7 @@
 pub use crate::shm::ClockStatus;
 use crate::shm::SHM_DEFAULT_PATH;
 use crate::shm::ShmReader;
-use crate::shm::{ClockBoundSnapshot, ClockErrorBound, ShmError};
+use crate::shm::{ClockBoundSnapshot, ClockErrorBoundV3, ShmError};
 use crate::vmclock::shm::VMCLOCK_DEFAULT_PATH;
 use crate::vmclock::shm_reader::VMClockShmReader;
 use errno::Errno;
@@ -216,7 +216,7 @@ impl ClockBoundSHM {
     }
 
     /// Returns a snapshot of the shared memory segment last populated by the ClockBound daemon.
-    fn snapshot(&mut self) -> Result<&ClockErrorBound, ShmError> {
+    fn snapshot(&mut self) -> Result<&ClockErrorBoundV3, ShmError> {
         self.clockbound_shm_reader.snapshot()
     }
 }
@@ -308,7 +308,6 @@ impl From<ShmError> for Error {
                 (ErrorKind::SegmentNotInitialized, detail, Errno(0))
             }
             ShmError::SegmentMalformed(detail) => (ErrorKind::SegmentMalformed, detail, Errno(0)),
-            ShmError::CausalityBreach(detail) => (ErrorKind::CausalityBreach, detail, Errno(0)),
             ShmError::SegmentVersionNotSupported(detail) => {
                 (ErrorKind::SegmentVersionNotSupported, detail, Errno(0))
             }
@@ -330,7 +329,6 @@ pub enum ErrorKind {
     Syscall,
     SegmentNotInitialized,
     SegmentMalformed,
-    CausalityBreach,
     SegmentVersionNotSupported,
 }
 
@@ -362,10 +360,10 @@ mod test {
          $segsize:literal,
          $version:literal,
          $generation:literal) => {
-            // Build a default ClockErrorBound layout version 2
+            // Build a default ClockErrorBound layout version 3
             let ceb = ClockErrorBoundGeneric::builder()
                 .clock_disruption_support_enabled(true)
-                .build(ClockErrorBoundLayoutVersion::V2);
+                .build(ClockErrorBoundLayoutVersion::V3);
 
             // Convert the ceb struct into a slice so we can write it all out, fairly magic.
             // Definitely needs the #[repr(C)] layout.
@@ -555,6 +553,36 @@ mod test {
         assert!(result.is_err());
     }
 
+    /// Assert that a client pointed at the V2 segment the daemon writes for ClockBound 2.x clients
+    /// returns a version not supported error instead of crashing or decoding it.
+    #[test]
+    fn new_with_paths_rejects_v2_segment() {
+        let cb_tempfile = NamedTempFile::new().expect("create clockbound file failed");
+        let cb_temppath = cb_tempfile.into_temp_path();
+        let cb_path = cb_temppath.to_str().unwrap();
+        let vmclock_tempfile = NamedTempFile::new().expect("create vmclock file failed");
+        let vmclock_temppath = vmclock_tempfile.into_temp_path();
+        let vmclock_path = vmclock_temppath.to_str().unwrap();
+        remove_file_or_directory(vmclock_path);
+
+        let mut writer = ShmWriter::new(
+            Path::new(cb_path),
+            ClockErrorBoundLayoutVersion::V2,
+            ClockErrorBoundLayoutVersion::V2,
+        )
+        .expect("create V2 writer");
+        writer.write(
+            &ClockErrorBoundGeneric::builder()
+                .as_of(TimeSpec::new(1, 0))
+                .build(ClockErrorBoundLayoutVersion::V2),
+        );
+
+        let Err(err) = Client::new_with_paths(cb_path, vmclock_path) else {
+            panic!("expected a V2 segment to be refused");
+        };
+        assert_eq!(err.kind, ErrorKind::SegmentVersionNotSupported);
+    }
+
     /// Assert that the shared memory segment can be open, read and and closed. Only a sanity test.
     #[test]
     fn new_with_paths_sanity_check() {
@@ -648,7 +676,14 @@ mod test {
             .write(true)
             .open(clockbound_shm_path)
             .expect("open clockbound file failed");
-        write_clockbound_memory_segment!(clockbound_shm_file, 0x414D5A4E, 0x43420200, 800, 2, 10);
+        write_clockbound_memory_segment!(
+            clockbound_shm_file,
+            0x414D5A4E,
+            0x43420200,
+            800,
+            0x0303,
+            10
+        );
         let vmclock_shm_tempfile = NamedTempFile::new().expect("create vmclock file failed");
         let vmclock_shm_temppath = vmclock_shm_tempfile.into_temp_path();
         let vmclock_shm_path = vmclock_shm_temppath.to_str().unwrap();
@@ -715,9 +750,6 @@ mod test {
     }
 
     #[test]
-    // FIXME: this will fail until the writer is upgraded
-    // https://github.com/aws/private-clock-bound-staging/pull/158
-    #[ignore = "daemon version mismatch"]
     fn now_clock_error_bound_now_error() {
         let clockbound_shm_tempfile = NamedTempFile::new().expect("create clockbound file failed");
         let clockbound_shm_temppath = clockbound_shm_tempfile.into_temp_path();
@@ -726,13 +758,12 @@ mod test {
             .write(true)
             .open(clockbound_shm_path)
             .expect("open clockbound file failed");
-        // Writing an older version of the shared memory segmeth, that the writer should overwrite
         write_clockbound_memory_segment!(
             clockbound_shm_file,
             0x414D5A4E,
             0x43420200,
             800,
-            0x0002,
+            0x0303,
             10
         );
 
@@ -771,8 +802,8 @@ mod test {
 
         let mut writer = ShmWriter::new(
             Path::new(clockbound_shm_path),
-            ClockErrorBoundLayoutVersion::V2,
-            ClockErrorBoundLayoutVersion::V2,
+            ClockErrorBoundLayoutVersion::V3,
+            ClockErrorBoundLayoutVersion::V3,
         )
         .expect("Failed to create a writer");
 
@@ -839,17 +870,6 @@ mod test {
         // Perform the conversion.
         let clockbounderror = Error::from(shm_error);
         assert_eq!(ErrorKind::SegmentMalformed, clockbounderror.kind);
-        assert_eq!(Errno(0), clockbounderror.errno);
-        assert_eq!(detail, clockbounderror.detail);
-    }
-
-    #[test]
-    fn shmerror_clockbounderror_conversion_causalitybreach() {
-        let detail = String::from("test detail");
-        let shm_error = ShmError::CausalityBreach(detail.clone());
-        // Perform the conversion.
-        let clockbounderror = Error::from(shm_error);
-        assert_eq!(ErrorKind::CausalityBreach, clockbounderror.kind);
         assert_eq!(Errno(0), clockbounderror.errno);
         assert_eq!(detail, clockbounderror.detail);
     }

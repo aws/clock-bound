@@ -25,6 +25,7 @@ pub enum clockbound_err_kind {
     CLOCKBOUND_ERR_SYSCALL,
     CLOCKBOUND_ERR_SEGMENT_NOT_INITIALIZED,
     CLOCKBOUND_ERR_SEGMENT_MALFORMED,
+    /// Deprecated as of ClockBound 3 and no longer returned. Kept to match the C header.
     CLOCKBOUND_ERR_CAUSALITY_BREACH,
     CLOCKBOUND_ERR_SEGMENT_VERSION_NOT_SUPPORTED,
 }
@@ -37,7 +38,6 @@ impl From<ErrorKind> for clockbound_err_kind {
                 clockbound_err_kind::CLOCKBOUND_ERR_SEGMENT_NOT_INITIALIZED
             }
             ErrorKind::SegmentMalformed => clockbound_err_kind::CLOCKBOUND_ERR_SEGMENT_MALFORMED,
-            ErrorKind::CausalityBreach => clockbound_err_kind::CLOCKBOUND_ERR_CAUSALITY_BREACH,
             ErrorKind::SegmentVersionNotSupported => {
                 clockbound_err_kind::CLOCKBOUND_ERR_SEGMENT_VERSION_NOT_SUPPORTED
             }
@@ -358,8 +358,8 @@ mod test {
          $segsize:literal,
          $version:literal,
          $generation:literal) => {
-            // Build a default ClockErrorBound struct (layout version 2)
-            let ceb = ClockErrorBoundGeneric::builder().build(ClockErrorBoundLayoutVersion::V2);
+            // Build a default ClockErrorBound struct (layout version 3)
+            let ceb = ClockErrorBoundGeneric::builder().build(ClockErrorBoundLayoutVersion::V3);
 
             // Convert the ceb struct into a slice so we can write it all out, fairly magic.
             // Definitely needs the #[repr(C)] layout.

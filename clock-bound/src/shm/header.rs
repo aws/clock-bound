@@ -9,7 +9,6 @@ pub const SHM_MAGIC: [u32; 2] = [0x414D_5A4E, 0x4342_0200];
 
 /// Version of the ClockBound shared memory segment layout that is supported by this
 /// implementation of ClockBound.
-pub const CLOCKBOUND_SHM_SUPPORTED_VERSION: u16 = 2_u16;
 pub const CLOCKBOUND_SHM_LATEST_VERSION: u16 = 3_u16;
 
 /// Header structure to the Shared Memory segment where the `ClockErrorBound` data is kept.
