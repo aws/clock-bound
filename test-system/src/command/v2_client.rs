@@ -30,7 +30,9 @@ const STARTUP_GRACE_PERIOD: Duration = Duration::from_secs(2);
 /// `FREE_RUNNING` may be encountered sooner since it is aligned with `as_of` + 5s.
 const FREE_RUNNING_GRACE_PERIOD: Duration = Duration::from_secs(5);
 /// Interval between sequential client reads.
-const READ_INTERVAL: Duration = Duration::from_millis(100);
+/// Note: V2-client reads need to be much faster (at least during daemon restart)
+/// in order to catch the initial shm0 reset and avoid stale cache reads.
+const READ_INTERVAL: Duration = Duration::from_millis(25);
 /// Number of client reads made during a repeated check.
 const READ_COUNT: u32 = 20;
 
