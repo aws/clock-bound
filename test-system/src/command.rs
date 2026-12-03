@@ -21,7 +21,7 @@ pub enum Commands {
     CbctlSources(cbctl_sources::Args),
     /// Test the `cbctl status` command.
     CbctlStatus(cbctl_status::Args),
-    /// Test the `cbctl waitsync` command. Not implemented yet.
+    /// Test the `cbctl waitsync` command.
     CbctlWaitsync(cbctl_waitsync::Args),
     /// Validate ClockBound daemon configuration handling.
     Configuration(configuration::Args),

@@ -21,7 +21,7 @@ tests rather than imported from the daemon's code.
 | [`v2-client-migration`](#v2-client-migration) | The ClockBound 2.x client API names still compile and work | compile check only |
 | `cbctl-sources` | The `cbctl sources` command | placeholder |
 | [`cbctl-status`](#cbctl-status) | The `cbctl status` command | yes |
-| `cbctl-waitsync` | The `cbctl waitsync` command | placeholder |
+| [`cbctl-waitsync`](#cbctl-waitsync) | The `cbctl waitsync` command | yes |
 | `log-schema` | The daemon's log files match their schema | placeholder |
 | [`system-clock`](#system-clock) | At startup, the daemon steps large clock offsets and slews small ones | yes |
 | [`v3-client`](#v3-client) | The ClockBound 3.x client API | yes |
@@ -175,6 +175,19 @@ test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
 
 Pass `--clockbound <path>` to run against a daemon binary built elsewhere.
 
+## v2-client
+
+Tests the published ClockBound 2.x client crate (`clock-bound-client` 2.x,
+`ClockBoundClient`) against a daemon that the test starts and stops itself. It stops
+chronyd, then checks in order that:
+
+1. `ClockBoundClient::new` fails with `SegmentNotInitialized` before the daemon has ever run.
+2. `ClockBoundClient::new` succeeds within 2 seconds of the daemon starting.
+3. Within 2 seconds of the client being created, reads return `Synchronized`. Reads
+   continue to return `Synchronized` while the daemon runs.
+4. After the daemon is stopped, reads keep succeeding and return `Synchronized` until
+   they return `FreeRunning`. That must happen within 5 seconds of the stop.
+
 ## v2-client-migration
 
 Uses the ClockBound 2.x client API names from `clock_bound::client`
@@ -231,18 +244,40 @@ exits with code 1. Before it starts, the test deletes `/var/run/clockbound/shm0`
 `/var/run/clockbound/shm1`, and the daemon log directory (`--log-directory`, default
 `/var/log/clockbound`).
 
-## v2-client
+## cbctl-waitsync
 
-Tests the published ClockBound 2.x client crate (`clock-bound-client` 2.x,
-`ClockBoundClient`) against a daemon that the test starts and stops itself. It stops
+Tests the `cbctl waitsync` command against a daemon that the test starts itself. It stops
 chronyd, then checks in order that:
 
-1. `ClockBoundClient::new` fails with `SegmentNotInitialized` before the daemon has ever run.
-2. `ClockBoundClient::new` succeeds within 2 seconds of the daemon starting.
-3. Within 2 seconds of the client being created, reads return `Synchronized`. Reads
-   continue to return `Synchronized` while the daemon runs.
-4. After the daemon is stopped, reads keep succeeding and return `Synchronized` until
-   they return `FreeRunning`. That must happen within 5 seconds of the stop.
+1. When the `--timeout-seconds` flag is passed an invalid argument (e.g. `-t abc`), the command exits with code 2 (fatal). Also checks stderr for the expected `invalid value` message.
+2. When the daemon isn't running and no shared memory segment exists, waitsync times out, exiting with code 1 (timeout). Also checks stderr for the expected `cbctl waitsync: not ready after` message. This is tested with and without `--system-clock`.
+3. When the daemon is running and a sufficient timeout (120s) is provided, the command succeeds with exit code 0 (synchronized). This is tested with and without `--system-clock`.
+4. After the daemon is stopped, its shared memory segment is left in place but no longer updated. waitsync waits for an update that never comes and exits with code 1 (timeout). Also checks stderr for the expected `cbctl waitsync: not ready after` message. This is tested with and without `--system-clock`.
+
+This test stops at the first failed check.
+
+chronyd is started again when the test ends, whether it passes or fails. A failed check
+exits with code 1. Before it starts, the test deletes `/var/run/clockbound/shm0`,
+`/var/run/clockbound/shm1`, and the daemon log directory (`--log-directory`, default
+`/var/log/clockbound`).
+
+### Prerequisites
+
+- Root, to stop and start chronyd with `systemctl`, signal the daemon, and delete its files.
+- On a virtualized EC2 instance, `/dev/vmclock0` must exist. Otherwise every case exits 2.
+- Build `test-system` with `--profile test-release`, not `--release`. The release profile aborts on panic, so the cleanup that restarts chronyd would not run.
+
+### Running
+
+​```sh
+cargo build -p test-system --profile test-release
+cargo build --release --bin clockbound --bin cbctl --features daemon
+sudo ./target/release/test-system cbctl-waitsync \
+  --clockbound ./target/release/clockbound \
+  --cbctl ./target/release/cbctl
+​```
+
+`--verbose` runs the daemon with `--verbose`. `--restore-prior-chronyd-state` only restarts chronyd if it was running before the test.
 
 ## system-clock
 

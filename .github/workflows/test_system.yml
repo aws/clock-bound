@@ -88,8 +88,24 @@ jobs:
         uses: actions/download-artifact@v5
         with:
           name: clockbound
-      - run: chmod +x test-system clockbound
-      - run: ./test-system cbctl-waitsync --help
+      - name: Download cbctl artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: cbctl
+      - run: chmod +x test-system clockbound cbctl
+      - name: Run cbctl waitsync test
+        run: |
+          sudo ./test-system cbctl-waitsync \
+            --clockbound ./clockbound \
+            --cbctl ./cbctl \
+            --verbose
+      - name: Upload clockbound log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cbctl-waitsync-clockbound-log
+          path: clockbound.log
+          if-no-files-found: ignore
 
   cbctl_status_tests:
     name: cbctl_status_tests
