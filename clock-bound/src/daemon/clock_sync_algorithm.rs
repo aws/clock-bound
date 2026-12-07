@@ -18,8 +18,8 @@ use std::{net::SocketAddr, sync::Arc};
 pub use ring_buffer::RingBuffer;
 
 use crate::daemon::{
-    clock_parameters::ClockParameters, event, logging, logging::sources::SourceStatus,
-    receiver_stream::RoutableEvent, selected_clock::SelectedClockSource,
+    clock_parameters::ClockParameters, event, logging, receiver_stream::RoutableEvent,
+    selected_clock::SelectedClockSource,
 };
 
 pub mod source;
@@ -151,7 +151,7 @@ impl ClockSyncAlgorithm {
 
     /// Assemble a point-in-time snapshot of every configured source for
     /// `sources.log`.
-    pub fn sources_snapshot(&self) -> logging::sources::SourceSnapshotData {
+    pub fn sources_snapshot(&self) -> Vec<logging::sources::SourceAlgoData> {
         // Scale every source's latency with the selected clock's period, so latencies are
         // comparable across sources. `None` when no source is selected.
         // TODO: ideally we should be using the selected clock's uncorrected (long-term)
@@ -163,44 +163,35 @@ impl ClockSyncAlgorithm {
 
         if let Some(phc) = &self.phc {
             let source_info = phc.source_info();
-            sources.push(logging::sources::SourceData {
+            sources.push(logging::sources::SourceAlgoData {
                 tenure: self.selector.tenure_of(&source_info),
                 source_info,
                 poll_interval: phc.poll_interval(),
                 skm: phc.skm_summary(window, period),
-                requests: 0,
-                responses: 0,
-                status: SourceStatus::Unknown,
             });
         }
 
         if let Some(amazon_time_sync) = &self.amazon_time_sync {
             let source_info = amazon_time_sync.source_info();
-            sources.push(logging::sources::SourceData {
+            sources.push(logging::sources::SourceAlgoData {
                 tenure: self.selector.tenure_of(&source_info),
                 source_info,
                 poll_interval: amazon_time_sync.poll_interval(),
                 skm: amazon_time_sync.skm_summary(window, period),
-                requests: 0,
-                responses: 0,
-                status: SourceStatus::Unknown,
             });
         }
 
         for ntp in &self.ntp_sources {
             let source_info = ntp.source_info();
-            sources.push(logging::sources::SourceData {
+            sources.push(logging::sources::SourceAlgoData {
                 tenure: self.selector.tenure_of(&source_info),
                 source_info,
                 poll_interval: ntp.poll_interval(),
                 skm: ntp.skm_summary(window, period),
-                requests: 0,
-                responses: 0,
-                status: SourceStatus::Unknown,
             });
         }
 
-        logging::sources::SourceSnapshotData { sources }
+        sources
     }
 
     /// Return the current ffevents sequence number, then increment it.
@@ -573,7 +564,7 @@ mod tests {
         let snapshot = csa.sources_snapshot();
 
         // The selected source reports its tenure; a source that was never selected has none.
-        let tenures: Vec<Option<Tenure>> = snapshot.sources.iter().map(|s| s.tenure).collect();
+        let tenures: Vec<Option<Tenure>> = snapshot.iter().map(|s| s.tenure).collect();
         assert_eq!(
             tenures,
             vec![
@@ -600,11 +591,7 @@ mod tests {
         let snapshot = csa.sources_snapshot();
 
         // Order is PHC, then Amazon Time Sync, then other NTP sources.
-        let identities: Vec<SourceInfo> = snapshot
-            .sources
-            .iter()
-            .map(|s| s.source_info.clone())
-            .collect();
+        let identities: Vec<SourceInfo> = snapshot.iter().map(|s| s.source_info.clone()).collect();
         assert_eq!(
             identities,
             vec![
@@ -614,8 +601,7 @@ mod tests {
             ]
         );
 
-        let poll_intervals: Vec<Duration> =
-            snapshot.sources.iter().map(|s| s.poll_interval).collect();
+        let poll_intervals: Vec<Duration> = snapshot.iter().map(|s| s.poll_interval).collect();
         assert_eq!(
             poll_intervals,
             vec![

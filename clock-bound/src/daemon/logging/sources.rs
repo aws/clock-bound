@@ -9,7 +9,7 @@
 //! ```ignore
 //! use crate::daemon::logging::sources::log_sources_snapshot;
 //!
-//! log_sources_snapshot(&sources_snapshot_data);
+//! log_sources_snapshot(&sources);
 //! ```
 
 use serde::{Deserialize, Serialize};
@@ -28,23 +28,41 @@ pub const SNAPSHOT_PERIOD_SECS: u64 = 60;
 /// [`skm_summary_of`](crate::daemon::clock_sync_algorithm::ff)).
 pub const STATS_WINDOW: Duration = Duration::from_minutes(10);
 
-/// Caller-facing snapshot data: the per-source data for one snapshot.
-#[derive(Debug, Clone, Default)]
-pub struct SourceSnapshotData {
-    pub sources: Vec<SourceData>,
-}
-
-/// Caller-facing data for a single source.
+/// What the clock sync algorithm knows about a source.
 #[derive(Debug, Clone)]
-pub struct SourceData {
+pub struct SourceAlgoData {
     pub source_info: SourceInfo,
     pub poll_interval: Duration,
     /// The source's most recent selection tenure, or `None` if it has never been selected.
     pub tenure: Option<Tenure>,
     pub skm: SkmSummary,
+}
+
+/// What the IO task serving a source knows about it.
+#[derive(Debug, Clone, Copy)]
+pub struct SourceIoData {
     pub requests: u64,
     pub responses: u64,
     pub status: SourceStatus,
+}
+
+/// Everything the sources log reports about one source.
+#[derive(Debug, Clone)]
+pub struct SourceData {
+    algo: SourceAlgoData,
+    io: SourceIoData,
+}
+
+impl SourceData {
+    pub fn new(algo: SourceAlgoData, io: SourceIoData) -> Self {
+        Self { algo, io }
+    }
+
+    /// Test-only: the source this data describes.
+    #[cfg(test)]
+    pub(crate) fn source_info(&self) -> &SourceInfo {
+        &self.algo.source_info
+    }
 }
 
 /// What the daemon can tell about a source's current state from how it has been answering.
@@ -78,10 +96,10 @@ impl LogEvent for SourcesSnapshot {
     const EVENT: &'static str = "sources_snapshot";
 }
 
-impl From<&SourceSnapshotData> for SourcesSnapshot {
-    fn from(data: &SourceSnapshotData) -> Self {
+impl From<&[SourceData]> for SourcesSnapshot {
+    fn from(sources: &[SourceData]) -> Self {
         Self {
-            sources: data.sources.iter().map(SourceRow::from).collect(),
+            sources: sources.iter().map(SourceRow::from).collect(),
         }
     }
 }
@@ -132,22 +150,22 @@ impl SourceRow {
 
 impl From<&SourceData> for SourceRow {
     fn from(data: &SourceData) -> Self {
-        // TODO: populate the selection history as it is wired in.
+        let SourceData { algo, io } = data;
         Self {
-            source_type: SourceType::from(&data.source_info),
-            identifier: data.source_info.identifier(),
-            poll_interval_sec: data.poll_interval.as_seconds_f64(),
+            source_type: SourceType::from(&algo.source_info),
+            identifier: algo.source_info.identifier(),
+            poll_interval_sec: algo.poll_interval.as_seconds_f64(),
             health: Health {
-                selected_at: data
+                selected_at: algo
                     .tenure
                     .map(|tenure| format_log_instant(tenure.selected_at)),
-                deselected_at: data
+                deselected_at: algo
                     .tenure
                     .and_then(|tenure| tenure.deselected_at)
                     .map(format_log_instant),
-                status: data.status,
+                status: io.status,
             },
-            stats: Stats::new(&data.skm, data.requests, data.responses),
+            stats: Stats::new(&algo.skm, io),
         }
     }
 }
@@ -226,10 +244,10 @@ pub(crate) struct Stats {
 }
 
 impl Stats {
-    fn new(skm: &SkmSummary, requests: u64, responses: u64) -> Self {
+    fn new(skm: &SkmSummary, io: &SourceIoData) -> Self {
         Self {
-            requests,
-            responses,
+            requests: io.requests,
+            responses: io.responses,
             latency_ns: skm.latency.map(StatSummaryNs::from),
             source_clock_error_bound_ns: skm.source_clock_error_bound.map(StatSummaryNs::from),
             window_duration_sec: skm.window.as_seconds().unsigned_abs(),
@@ -262,8 +280,8 @@ impl Stats {
 }
 
 /// Log a sources snapshot to the sources log.
-pub fn log_sources_snapshot(data: &SourceSnapshotData) {
-    emit_event(&SourcesSnapshot::from(data));
+pub fn log_sources_snapshot(sources: &[SourceData]) {
+    emit_event(&SourcesSnapshot::from(sources));
 }
 
 #[cfg(test)]
@@ -279,10 +297,16 @@ mod tests {
 
     const TEST_VERSION: &str = "0.1.0-test";
 
+    const NO_IO: SourceIoData = SourceIoData {
+        requests: 0,
+        responses: 0,
+        status: SourceStatus::Unknown,
+    };
+
     #[test]
     fn log_empty_sources_snapshot_schema() {
         let (output, _tmp) = with_layer(StructuredLog::Sources, TEST_VERSION, || {
-            log_sources_snapshot(&SourceSnapshotData::default());
+            log_sources_snapshot(&[]);
         });
 
         assert_matches_expected(
@@ -302,28 +326,26 @@ mod tests {
 
     #[test]
     fn log_sources_snapshot_identity_schema() {
-        let data = SourceSnapshotData {
-            sources: vec![
-                SourceData {
+        let data = [
+            SourceData::new(
+                SourceAlgoData {
                     source_info: SourceInfo::NtpSource("169.254.169.123:123".parse().unwrap()),
                     poll_interval: Duration::from_secs(16),
                     tenure: None,
                     skm: SkmSummary::default(),
-                    requests: 0,
-                    responses: 0,
-                    status: SourceStatus::Unknown,
                 },
-                SourceData {
+                NO_IO,
+            ),
+            SourceData::new(
+                SourceAlgoData {
                     source_info: SourceInfo::Phc("/dev/ptp0".into()),
                     poll_interval: Duration::from_millis(500),
                     tenure: None,
                     skm: SkmSummary::default(),
-                    requests: 0,
-                    responses: 0,
-                    status: SourceStatus::Unknown,
                 },
-            ],
-        };
+                NO_IO,
+            ),
+        ];
 
         let (output, _tmp) = with_layer(StructuredLog::Sources, TEST_VERSION, || {
             log_sources_snapshot(&data);
@@ -381,8 +403,8 @@ mod tests {
 
     #[test]
     fn log_sources_snapshot_stats_schema() {
-        let data = SourceSnapshotData {
-            sources: vec![SourceData {
+        let data = [SourceData::new(
+            SourceAlgoData {
                 source_info: SourceInfo::NtpSource("169.254.169.123:123".parse().unwrap()),
                 poll_interval: Duration::from_secs(16),
                 tenure: None,
@@ -399,11 +421,13 @@ mod tests {
                         max: Duration::from_nanos(31_200),
                     }),
                 },
+            },
+            SourceIoData {
                 requests: 12,
                 responses: 11,
                 status: SourceStatus::Unknown,
-            }],
-        };
+            },
+        )];
 
         let (output, _tmp) = with_layer(StructuredLog::Sources, TEST_VERSION, || {
             log_sources_snapshot(&data);
@@ -444,37 +468,37 @@ mod tests {
 
     #[test]
     fn log_sources_snapshot_health_tenure_schema() {
-        let ntp = |addr: &str, tenure| SourceData {
-            source_info: SourceInfo::NtpSource(addr.parse().unwrap()),
-            poll_interval: Duration::from_secs(16),
-            tenure,
-            skm: SkmSummary::default(),
-            requests: 0,
-            responses: 0,
-            status: SourceStatus::Unknown,
+        let ntp = |addr: &str, tenure| {
+            SourceData::new(
+                SourceAlgoData {
+                    source_info: SourceInfo::NtpSource(addr.parse().unwrap()),
+                    poll_interval: Duration::from_secs(16),
+                    tenure,
+                    skm: SkmSummary::default(),
+                },
+                NO_IO,
+            )
         };
-        let data = SourceSnapshotData {
-            sources: vec![
-                // Currently selected: started, not ended.
-                ntp(
-                    "192.0.2.1:123",
-                    Some(Tenure {
-                        selected_at: Instant::from_secs(86_400),
-                        deselected_at: None,
-                    }),
-                ),
-                // Displaced: both ends present.
-                ntp(
-                    "192.0.2.2:123",
-                    Some(Tenure {
-                        selected_at: Instant::from_secs(86_400),
-                        deselected_at: Some(Instant::from_secs(86_460)),
-                    }),
-                ),
-                // Never selected.
-                ntp("192.0.2.3:123", None),
-            ],
-        };
+        let data = [
+            // Currently selected: started, not ended.
+            ntp(
+                "192.0.2.1:123",
+                Some(Tenure {
+                    selected_at: Instant::from_secs(86_400),
+                    deselected_at: None,
+                }),
+            ),
+            // Displaced: both ends present.
+            ntp(
+                "192.0.2.2:123",
+                Some(Tenure {
+                    selected_at: Instant::from_secs(86_400),
+                    deselected_at: Some(Instant::from_secs(86_460)),
+                }),
+            ),
+            // Never selected.
+            ntp("192.0.2.3:123", None),
+        ];
 
         let (output, _tmp) = with_layer(StructuredLog::Sources, TEST_VERSION, || {
             log_sources_snapshot(&data);
@@ -554,7 +578,7 @@ mod tests {
         let tmp_dir = TempDir::new().unwrap();
         let log_path = tmp_dir.path().join(StructuredLog::Sources.file_name());
 
-        log_sources_snapshot(&SourceSnapshotData::default());
+        log_sources_snapshot(&[]);
 
         assert!(
             !log_path.exists(),

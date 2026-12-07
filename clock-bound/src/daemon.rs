@@ -61,7 +61,8 @@ use {
                 tsc::read_timestamp_counter_begin,
             },
             logging::sources::{
-                SNAPSHOT_PERIOD_SECS as SOURCES_SNAPSHOT_PERIOD_SECS, SourceStatus,
+                SNAPSHOT_PERIOD_SECS as SOURCES_SNAPSHOT_PERIOD_SECS, SourceData, SourceIoData,
+                SourceStatus,
             },
             message::Dns as DnsMessage,
             receiver_stream::{ReceiverStream, RoutableEvent},
@@ -317,8 +318,7 @@ impl Daemon {
 
     /// A snapshot of every configured source, with the request and response counters and the
     /// status of the IO task serving each one.
-    fn sources_snapshot(&self) -> logging::sources::SourceSnapshotData {
-        let mut snapshot = self.clock_sync_algorithm.sources_snapshot();
+    fn sources_snapshot(&self) -> Vec<SourceData> {
         // The status of a source is measured against the selected clock
         let clock = self
             .clock_sync_algorithm
@@ -327,20 +327,29 @@ impl Daemon {
         #[allow(clippy::cast_possible_wrap)]
         let now = TscCount::new(read_timestamp_counter_begin() as i64);
         let oldest_response = clock.map(|clock| clock.time_at(now) - RESPONSE_VALID_AGE);
-        // TODO: cleanup the shape of this type so it doesn't require overwriting the IO fields.
-        for source in &mut snapshot.sources {
-            if let Some(io_stats) = self.io_stats_of(&source.source_info) {
-                source.requests = io_stats.requests;
-                source.responses = io_stats.responses;
-                source.status = match (clock, oldest_response) {
-                    (Some(clock), Some(oldest_response)) => {
-                        io_stats.status(oldest_response, |tsc| clock.time_at(tsc))
-                    }
-                    _ => SourceStatus::Unknown,
-                };
-            }
+        let mut sources = Vec::new();
+        for algo in self.clock_sync_algorithm.sources_snapshot() {
+            let Some(io_stats) = self.io_stats_of(&algo.source_info) else {
+                error!(
+                    source_info = ?algo.source_info,
+                    "Failed to find IO stats for source. Leaving it out of the sources snapshot."
+                );
+                continue;
+            };
+            let status = match (clock, oldest_response) {
+                (Some(clock), Some(oldest_response)) => {
+                    io_stats.status(oldest_response, |tsc| clock.time_at(tsc))
+                }
+                _ => SourceStatus::Unknown,
+            };
+            let io = SourceIoData {
+                requests: io_stats.requests,
+                responses: io_stats.responses,
+                status,
+            };
+            sources.push(SourceData::new(algo, io));
         }
-        snapshot
+        sources
     }
 
     /// The request and response counters of the IO task serving a source, if it has one.
@@ -462,11 +471,12 @@ mod tests {
     use super::{DAEMON_MESSAGE_CAPACITY, Daemon, RunLoopControl};
     use crate::daemon::{
         async_ring_buffer,
-        clock_sync_algorithm::{ClockSyncAlgorithm, FfSyncParams, Selector, SourceInfo},
+        clock_sync_algorithm::{ClockSyncAlgorithm, FfSyncParams, Selector, SourceInfo, source},
         config::SourcesConfig,
         io::SourceIO,
         io::dns::resolver::{Message as ResolverMessage, Resolver},
         io::ntp::DaemonInfo,
+        logging::sources::SourceData,
         message::{AddPool, AddPoolAddr, Dns as DnsMessage},
         receiver_stream::ReceiverStream,
         selected_clock::SelectedClockSource,
@@ -566,8 +576,8 @@ mod tests {
         }
 
         let snapshot = daemon.clock_sync_algorithm.sources_snapshot();
-        assert_eq!(snapshot.sources.len(), 2);
-        for source in &snapshot.sources {
+        assert_eq!(snapshot.len(), 2);
+        for source in &snapshot {
             assert!(
                 daemon.io_stats_of(&source.source_info).is_some(),
                 "no counters for {:?}",
@@ -582,6 +592,37 @@ mod tests {
             daemon.io_stats_of(&SourceInfo::Phc("/dev/ptp0".into())),
             None
         );
+    }
+
+    /// A source the clock sync algorithm knows but no IO task serves is left out of the snapshot.
+    #[rstest]
+    #[tokio::test]
+    #[tracing_test::traced_test]
+    async fn sources_snapshot_skips_source_without_io_stats(test_daemon: TestDaemon) {
+        let TestDaemon { mut daemon, .. } = test_daemon;
+        let ff_sync_params = FfSyncParams::default();
+        SourceMutator::new(
+            &mut daemon.io_front_end,
+            &mut daemon.clock_sync_algorithm,
+            &mut daemon.receiver_stream,
+        )
+        .add_ntp_source(test_addr(), &ff_sync_params);
+        // Bypass the mutator so the algorithm has a source without an IO task.
+        let orphan: SocketAddr = "192.0.2.99:123".parse().unwrap();
+        daemon
+            .clock_sync_algorithm
+            .add_ntp_source(source::NtpSource::new_ip_addr_source(
+                orphan,
+                &ff_sync_params,
+            ));
+
+        let snapshot = daemon.sources_snapshot();
+
+        let identities: Vec<&SourceInfo> = snapshot.iter().map(SourceData::source_info).collect();
+        assert_eq!(identities, vec![&SourceInfo::NtpSource(test_addr())]);
+        assert!(logs_contain(
+            "Failed to find IO stats for source. Leaving it out of the sources snapshot."
+        ));
     }
 
     /// A daemon with only a pool (no resolved address) has no time sources.
