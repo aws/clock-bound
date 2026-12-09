@@ -23,7 +23,7 @@ tests rather than imported from the daemon's code.
 | [`cbctl-status`](#cbctl-status) | The `cbctl status` command | yes |
 | [`cbctl-waitsync`](#cbctl-waitsync) | The `cbctl waitsync` command | yes |
 | `log-schema` | The daemon's log files match their schema | placeholder |
-| [`system-clock`](#system-clock) | At startup, the daemon steps large clock offsets and slews small ones | yes |
+| [`system-clock`](#system-clock) | At startup, the daemon steps large clock offsets and slews small ones. While it runs, it slews any offset | yes |
 | [`v3-client`](#v3-client) | The ClockBound 3.x client API | yes |
 
 ## Running in CI
@@ -286,6 +286,9 @@ daemon steps ±450 ms offsets and slews ±75 ms ones, then brings the clock insi
 the client's error bound and within 1 ms of its midpoint. The first failure
 stops the run, and so do Ctrl-C, SIGTERM and SIGHUP (SIGKILL skips the cleanup).
 Each case's daemon logs are copied to `system-clock/<case>/`.
+
+Two more cases inject ±450 ms once a fresh daemon runs with the clock inside the
+bound, and check that the daemon slews them.
 
 The test sees the daemon from outside. It compares the daemon's step with the
 injected step within a tolerance, and gives the clock time to get inside the

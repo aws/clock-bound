@@ -1,10 +1,12 @@
-//! Tests how the daemon corrects the system clock when it starts.
+//! Tests how the daemon corrects the system clock, when it starts and while it runs.
 //!
-//! Stops chronyd, then runs the cases in `CASES` in order. Each case injects a step into
-//! `CLOCK_REALTIME`, starts a fresh daemon, and checks that:
+//! Stops chronyd, then runs the cases in `CASES` in order. Each case starts a fresh daemon and
+//! injects a step into `CLOCK_REALTIME`, either before the daemon starts or once it runs in steady
+//! state, and checks that:
 //!
-//! 1. The daemon steps a large offset and slews a small one. A step moves `CLOCK_REALTIME` minus
-//!    `CLOCK_MONOTONIC` by the step, and a slew leaves it where it was.
+//! 1. At startup the daemon steps a large offset and slews a small one, and while it runs it slews
+//!    any offset. A step moves `CLOCK_REALTIME` minus `CLOCK_MONOTONIC` by the step, and a slew
+//!    leaves it where it was.
 //! 2. `CLOCK_REALTIME` then gets inside the client's error bound and within 1 ms of its midpoint,
 //!    checked every 10 s: within 1 minute after a step, and 3 minutes after a slew.
 //! 3. After the daemon stops, `synchronization.log` has one `system_clock_step` for a step, and
@@ -41,6 +43,14 @@ use crate::runtime::{
 const TIME_LIMIT_FOR_STARTUP_SYNCHRONIZATION: Duration = Duration::from_secs(20);
 /// Interval between client reads while the daemon starts.
 const INTERVAL_BETWEEN_CLIENT_READS: Duration = Duration::from_millis(100);
+/// Time to wait after the client first reads `Synchronized`, before a step is injected while the
+/// daemon runs. If the daemon writes shm1 before it adjusts the clock, the client can read
+/// `Synchronized` before that update's adjustment. The daemon does both in one call, so by then it
+/// has left `Initializing`, the only state in which it steps.
+const WAIT_AFTER_STARTUP_SYNCHRONIZATION: Duration = Duration::from_secs(1);
+/// Time allowed for `CLOCK_REALTIME` to pass the error bound check before a step is injected while
+/// the daemon runs.
+const TIME_LIMIT_FOR_CONVERGENCE_BEFORE_INJECTION: Duration = Duration::from_secs(60);
 /// Interval between checks of `CLOCK_REALTIME` against the client's error bound.
 const INTERVAL_BETWEEN_CLOCK_REALTIME_CHECKS: Duration = Duration::from_secs(10);
 /// Time allowed for a stepped clock to pass the error bound check. The daemon steps with its
@@ -79,18 +89,27 @@ enum Correction {
     Slew,
 }
 
-/// The step a case injects into `CLOCK_REALTIME` before the daemon starts, and how the daemon
-/// must correct it.
+/// When a case injects its step into `CLOCK_REALTIME`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InjectionPoint {
+    /// Before the daemon starts, so that its startup correction handles the step.
+    BeforeStartup,
+    /// Once the daemon runs and `CLOCK_REALTIME` passes the error bound check.
+    WhileRunning,
+}
+
+/// The step a case injects into `CLOCK_REALTIME`, when, and how the daemon must correct it.
 #[derive(Debug, Clone, Copy)]
 struct Case {
     name: &'static str,
     injected_step_ns: i64,
+    injection_point: InjectionPoint,
     correction: Correction,
 }
 
 impl Case {
-    /// How far the daemon must step `CLOCK_REALTIME` at startup, in nanoseconds: back by the
-    /// injected step for a step, and 0 for a slew.
+    /// How far the daemon must step `CLOCK_REALTIME`, in nanoseconds: back by the injected step for
+    /// a step, and 0 for a slew.
     fn expected_step_ns(&self) -> i64 {
         match self.correction {
             Correction::Step => -self.injected_step_ns,
@@ -121,28 +140,47 @@ impl Case {
 /// and slews the rest. ±75 ms must slew and ±450 ms must step, so the threshold must stay between
 /// 75 ms and 450 ms.
 ///
+/// A running daemon slews every offset, including one past the threshold, so the last two cases
+/// inject ±450 ms once it runs and must slew it.
+///
 /// The kernel keeps the frequency the daemon's PLL set after the daemon stops, so each case
 /// starts from the frequency the previous one left. Steps come first, so that they start from
 /// chronyd's.
-const CASES: [Case; 4] = [
+const CASES: [Case; 6] = [
     Case {
         name: "offset_ahead_past_slew_limit_is_stepped",
         injected_step_ns: 450_000_000,
+        injection_point: InjectionPoint::BeforeStartup,
         correction: Correction::Step,
     },
     Case {
         name: "offset_behind_past_slew_limit_is_stepped",
         injected_step_ns: -450_000_000,
+        injection_point: InjectionPoint::BeforeStartup,
         correction: Correction::Step,
     },
     Case {
         name: "small_offset_ahead_is_slewed",
         injected_step_ns: 75_000_000,
+        injection_point: InjectionPoint::BeforeStartup,
         correction: Correction::Slew,
     },
     Case {
         name: "small_offset_behind_is_slewed",
         injected_step_ns: -75_000_000,
+        injection_point: InjectionPoint::BeforeStartup,
+        correction: Correction::Slew,
+    },
+    Case {
+        name: "offset_ahead_past_slew_limit_while_running_is_slewed",
+        injected_step_ns: 450_000_000,
+        injection_point: InjectionPoint::WhileRunning,
+        correction: Correction::Slew,
+    },
+    Case {
+        name: "offset_behind_past_slew_limit_while_running_is_slewed",
+        injected_step_ns: -450_000_000,
+        injection_point: InjectionPoint::WhileRunning,
         correction: Correction::Slew,
     },
 ];
@@ -210,6 +248,7 @@ async fn run_test(args: &Args) -> Result<()> {
         info!(
             case = case.name,
             injected_step_ns = case.injected_step_ns,
+            injection_point = ?case.injection_point,
             correction = ?case.correction,
             "case started"
         );
@@ -221,8 +260,8 @@ async fn run_test(args: &Args) -> Result<()> {
     Ok(())
 }
 
-/// Injects a step into `CLOCK_REALTIME`, starts a fresh daemon, and checks how the daemon
-/// corrects the clock.
+/// Starts a fresh daemon, injects a step into `CLOCK_REALTIME` before it starts or once it runs in
+/// steady state, and checks how the daemon corrects the clock.
 #[tracing::instrument(skip_all, fields(case = case.name))]
 async fn run_case(
     args: &Args,
@@ -232,8 +271,10 @@ async fn run_case(
 ) -> Result<()> {
     // Removes shm1, which keeps the previous daemon's status, and the daemon's log directory.
     clean_clockbound_environment(&args.log_directory)?;
-    inject_realtime_step(case.injected_step_ns)?;
-    let realtime_minus_monotonic_before_daemon_ns = realtime_minus_monotonic_ns()?;
+    if case.injection_point == InjectionPoint::BeforeStartup {
+        inject_realtime_step(case.injected_step_ns)?;
+    }
+    let mut realtime_minus_monotonic_before_correction_ns = realtime_minus_monotonic_ns()?;
 
     let clockbound = spawn_clockbound(chronyd, &clockbound_options(args))?;
     let mut client = wait_for_synchronized(
@@ -241,40 +282,45 @@ async fn run_case(
         INTERVAL_BETWEEN_CLIENT_READS,
     )
     .await?;
+    if case.injection_point == InjectionPoint::WhileRunning {
+        tokio::time::sleep(WAIT_AFTER_STARTUP_SYNCHRONIZATION).await;
+        check_convergence(&mut client, TIME_LIMIT_FOR_CONVERGENCE_BEFORE_INJECTION)
+            .await
+            .context("CLOCK_REALTIME was not in steady state before the injection")?;
+        inject_realtime_step(case.injected_step_ns)?;
+        realtime_minus_monotonic_before_correction_ns = realtime_minus_monotonic_ns()?;
+    }
     let convergence = check_convergence(&mut client, case.time_limit_for_convergence()).await;
     clockbound.shutdown().await?;
 
-    // The two readings bracket the daemon's whole run, so its startup step falls between them
-    // whenever the daemon takes it.
+    // The two readings bracket the daemon's correction of the injected step, so its step falls
+    // between them whenever it takes one. `check_logged_steps` also covers the startup of a daemon
+    // that a step is injected into while it runs.
     let realtime_minus_monotonic_after_daemon_ns = realtime_minus_monotonic_ns()?;
     // The step check comes first: a missing or wrong step also keeps the clock out of the bound.
-    check_startup_correction(
+    check_correction(
         case.expected_step_ns(),
         case.tolerance_for_step_ns(),
-        realtime_minus_monotonic_after_daemon_ns - realtime_minus_monotonic_before_daemon_ns,
+        realtime_minus_monotonic_after_daemon_ns - realtime_minus_monotonic_before_correction_ns,
     )?;
     convergence?;
     check_logged_steps(&daemon_logs.logged_step_ns()?, case)
 }
 
 /// Checks that `CLOCK_REALTIME - CLOCK_MONOTONIC` moved by `expected_step_ns`, within
-/// `tolerance_ns`, while the daemon ran. The daemon steps only at startup, so this is its startup
-/// correction.
-fn check_startup_correction(
-    expected_step_ns: i64,
-    tolerance_ns: i64,
-    observed_step_ns: i64,
-) -> Result<()> {
+/// `tolerance_ns`, while the daemon corrected the injected step.
+fn check_correction(expected_step_ns: i64, tolerance_ns: i64, observed_step_ns: i64) -> Result<()> {
     info!(
         observed_step_ns,
         expected_step_ns,
         tolerance_ns,
-        "CLOCK_REALTIME - CLOCK_MONOTONIC moved while the daemon ran"
+        "CLOCK_REALTIME - CLOCK_MONOTONIC moved while the daemon corrected the injected step"
     );
     if (observed_step_ns - expected_step_ns).abs() > tolerance_ns {
         bail!(
             "expected CLOCK_REALTIME - CLOCK_MONOTONIC to move by {expected_step_ns} ns, within \
-             {tolerance_ns} ns, while the daemon ran, but it moved by {observed_step_ns} ns"
+             {tolerance_ns} ns, while the daemon corrected the injected step, but it moved by \
+             {observed_step_ns} ns"
         );
     }
     Ok(())
@@ -745,11 +791,13 @@ mod tests {
     const STEP_CASE: Case = Case {
         name: "step",
         injected_step_ns: 450_000_000,
+        injection_point: InjectionPoint::BeforeStartup,
         correction: Correction::Step,
     };
     const SLEW_CASE: Case = Case {
         name: "slew",
         injected_step_ns: 75_000_000,
+        injection_point: InjectionPoint::BeforeStartup,
         correction: Correction::Slew,
     };
 
@@ -773,9 +821,9 @@ mod tests {
     }
 
     #[test]
-    fn check_startup_correction_allows_each_case_its_tolerance_around_the_expected_step() {
+    fn check_correction_allows_each_case_its_tolerance_around_the_expected_step() {
         let passes = |case: &Case, observed_step_ns| {
-            check_startup_correction(
+            check_correction(
                 case.expected_step_ns(),
                 case.tolerance_for_step_ns(),
                 observed_step_ns,
@@ -803,16 +851,25 @@ mod tests {
     }
 
     #[test]
-    fn the_cases_bracket_the_step_threshold_and_run_steps_first() {
+    fn the_cases_bracket_the_step_threshold_and_run_in_order() {
         // The daemon's step threshold, `Timex::MAX_PHASE_OFFSET`.
         const STEP_THRESHOLD_NS: i64 = 100_000_000;
         for case in &CASES {
             let injected_ns = case.injected_step_ns.abs();
-            match case.correction {
-                Correction::Step => assert!(injected_ns > STEP_THRESHOLD_NS, "{}", case.name),
-                Correction::Slew => assert!(injected_ns < STEP_THRESHOLD_NS, "{}", case.name),
+            match (case.injection_point, case.correction) {
+                (InjectionPoint::BeforeStartup, Correction::Step)
+                | (InjectionPoint::WhileRunning, Correction::Slew) => {
+                    assert!(injected_ns > STEP_THRESHOLD_NS, "{}", case.name);
+                }
+                (InjectionPoint::BeforeStartup, Correction::Slew) => {
+                    assert!(injected_ns < STEP_THRESHOLD_NS, "{}", case.name);
+                }
+                (InjectionPoint::WhileRunning, Correction::Step) => {
+                    panic!("a running daemon never steps: {}", case.name);
+                }
             }
         }
+        // Steps first, then slews, with the cases injected while the daemon runs last.
         let first_slew = CASES
             .iter()
             .position(|case| case.correction == Correction::Slew)
@@ -821,6 +878,15 @@ mod tests {
             CASES[first_slew..]
                 .iter()
                 .all(|case| case.correction == Correction::Slew)
+        );
+        let first_while_running = CASES
+            .iter()
+            .position(|case| case.injection_point == InjectionPoint::WhileRunning)
+            .unwrap();
+        assert!(
+            CASES[first_while_running..]
+                .iter()
+                .all(|case| case.injection_point == InjectionPoint::WhileRunning)
         );
         let names: std::collections::HashSet<_> = CASES.iter().map(|case| case.name).collect();
         assert_eq!(names.len(), CASES.len());
