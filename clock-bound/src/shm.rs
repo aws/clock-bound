@@ -50,18 +50,6 @@ macro_rules! syserror {
 
 pub(crate) use syserror;
 
-pub trait ClockBoundSnapshot {
-    /// The `ClockErrorBound` equivalent of `clock_gettime()`, but with bound on accuracy.
-    ///
-    /// Returns a [`crate::Now`] which contains the (earliest, latest) timespec between which
-    /// current time exists. The interval width is twice the clock error bound (ceb) such that:
-    ///   (earliest, latest) = ((now - ceb), (now + ceb))
-    ///
-    /// The function also returns a clock status to assert that the clock is being synchronized, or
-    /// free-running, or ...
-    fn now(&self) -> Result<TimeWindow, ShmError>;
-}
-
 /// Enum that holds supported layout of the `ClockErrorBound` stored in the ClockBound daemon
 /// shared memory segment.
 #[cfg(any(test, feature = "daemon", feature = "test-utils"))]
@@ -667,17 +655,6 @@ impl ClockErrorBoundV3 {
             time_window: self.compute_bound_at_tsc(counter)?,
             counter,
         })
-    }
-}
-
-impl ClockBoundSnapshot for ClockErrorBoundV3 {
-    /// The `ClockErrorBoundV3` implementation of `now()`.
-    ///
-    /// This version reads the counter and projects the time and the bound from the last clock
-    /// sync.
-    fn now(&self) -> Result<TimeWindow, ShmError> {
-        self.now_with_counter()
-            .map(|time_window_with_counter| time_window_with_counter.time_window)
     }
 }
 

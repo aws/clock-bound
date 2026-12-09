@@ -1,7 +1,8 @@
 use std::fmt;
 use std::process::ExitCode;
 
-use crate::cbctl::{render, status};
+use crate::cbctl::render;
+use crate::cbctl::snapshot::{Snapshot, SnapshotError};
 use crate::daemon::logging::ClockStatusName;
 use crate::daemon::time::tsc::{Frequency, Period, Skew};
 use crate::daemon::time::{Duration, Instant};
@@ -15,14 +16,11 @@ const VALUES_COLUMN_START: usize = 30;
 
 /// Run the `status` command.
 pub fn run() -> ExitCode {
-    print_outcome(status::Snapshot::read(
-        SHM_DEFAULT_PATH,
-        VMCLOCK_DEFAULT_PATH,
-    ))
+    print_outcome(Snapshot::read(SHM_DEFAULT_PATH, VMCLOCK_DEFAULT_PATH))
 }
 
 /// Print the outcome of a read, and return its exit code.
-fn print_outcome(outcome: Result<status::Snapshot, status::SnapshotError>) -> ExitCode {
+fn print_outcome(outcome: Result<Snapshot, SnapshotError>) -> ExitCode {
     match outcome {
         Ok(snapshot) => {
             print!("{}", StatusOutput::from(&snapshot));
@@ -52,8 +50,8 @@ struct StatusOutput {
     disruption_support: &'static str,
 }
 
-impl From<&status::Snapshot> for StatusOutput {
-    fn from(snapshot: &status::Snapshot) -> Self {
+impl From<&Snapshot> for StatusOutput {
+    fn from(snapshot: &Snapshot) -> Self {
         let (earliest, latest) = (
             Instant::from_timespec(snapshot.now.earliest),
             Instant::from_timespec(snapshot.now.latest),
@@ -165,10 +163,10 @@ impl fmt::Display for StatusOutput {
 }
 
 /// Format the error for a failed read: what was found, its path, and any cause.
-fn describe_error(error: &status::SnapshotError) -> String {
+fn describe_error(error: &SnapshotError) -> String {
     let cause = match error {
-        status::SnapshotError::VMClockUnreadable { cause, .. }
-        | status::SnapshotError::ShmUnreadable { cause, .. } => describe_cause(cause),
+        SnapshotError::VMClockUnreadable { cause, .. }
+        | SnapshotError::ShmUnreadable { cause, .. } => describe_cause(cause),
         _ => String::new(),
     };
     format!("cbctl status: {error}\n({}).\n{cause}", error.path())
@@ -210,11 +208,11 @@ mod test {
         elapsed_nanos: i64,
         clock_status: ClockStatus,
         bound_now_nanos: i64,
-    ) -> status::Snapshot {
+    ) -> Snapshot {
         let now = as_of() + TimeSpec::nanoseconds(elapsed_nanos);
         let bound_now = TimeSpec::nanoseconds(bound_now_nanos);
         let elapsed_ticks = u64::try_from(elapsed_nanos * 34 / 10).expect("a forward elapsed time");
-        status::Snapshot::builder()
+        Snapshot::builder()
             .now(TimeWindow {
                 earliest: now - bound_now,
                 latest: now + bound_now,
@@ -234,12 +232,12 @@ mod test {
 
     /// The synchronized example, 2.4 s after the sync: `31500 + 2.4 x 15040 = 67596 ns`.
     #[fixture]
-    fn synchronized() -> status::Snapshot {
+    fn synchronized() -> Snapshot {
         snapshot_after(2_400_000_000, ClockStatus::Synchronized, 67_596)
     }
 
     #[rstest]
-    fn render_synchronized(synchronized: status::Snapshot) {
+    fn render_synchronized(synchronized: Snapshot) {
         assert_eq!(
             StatusOutput::from(&synchronized).to_string(),
             indoc! {"
@@ -342,7 +340,7 @@ mod test {
     }
 
     #[rstest]
-    fn render_disruption_support_off(mut synchronized: status::Snapshot) {
+    fn render_disruption_support_off(mut synchronized: Snapshot) {
         synchronized.disruption_support_enabled = false;
         assert_eq!(StatusOutput::from(&synchronized).disruption_support, "Off");
     }
@@ -365,21 +363,21 @@ mod test {
 
     #[rstest]
     #[case::not_found(
-        status::SnapshotError::ShmNotFound {
+        SnapshotError::ShmNotFound {
             path: CLOCKBOUND_SHM_PATH.to_owned(),
         },
         "cbctl status: the ClockBound shared memory segment was not found\n\
          (/var/run/clockbound/shm1).\n"
     )]
     #[case::incomplete(
-        status::SnapshotError::ShmIncomplete {
+        SnapshotError::ShmIncomplete {
             path: CLOCKBOUND_SHM_PATH.to_owned(),
         },
         "cbctl status: the ClockBound shared memory segment has incomplete clock parameters\n\
          (/var/run/clockbound/shm1).\n"
     )]
     #[case::vmclock_unreadable(
-        status::SnapshotError::VMClockUnreadable {
+        SnapshotError::VMClockUnreadable {
             path: VMCLOCK_SHM_PATH.to_owned(),
             cause: Error {
                 kind: ErrorKind::SegmentNotInitialized,
@@ -394,7 +392,7 @@ mod test {
          segment does not exist: /dev/vmclock0\n"
     )]
     #[case::malformed(
-        status::SnapshotError::ShmUnreadable {
+        SnapshotError::ShmUnreadable {
             path: CLOCKBOUND_SHM_PATH.to_owned(),
             cause: Error {
                 kind: ErrorKind::SegmentMalformed,
@@ -406,7 +404,7 @@ mod test {
          (/var/run/clockbound/shm1).\nSegmentMalformed: bad magic\n"
     )]
     #[case::version_not_supported(
-        status::SnapshotError::ShmUnreadable {
+        SnapshotError::ShmUnreadable {
             path: CLOCKBOUND_SHM_PATH.to_owned(),
             cause: Error {
                 kind: ErrorKind::SegmentVersionNotSupported,
@@ -418,7 +416,7 @@ mod test {
          (/var/run/clockbound/shm1).\nSegmentVersionNotSupported\n"
     )]
     #[case::syscall_with_errno(
-        status::SnapshotError::ShmUnreadable {
+        SnapshotError::ShmUnreadable {
             path: CLOCKBOUND_SHM_PATH.to_owned(),
             cause: Error {
                 kind: ErrorKind::Syscall,
@@ -433,7 +431,7 @@ mod test {
         )
     )]
     fn describe_error_names_what_was_found_and_its_cause(
-        #[case] error: status::SnapshotError,
+        #[case] error: SnapshotError,
         #[case] expected: &str,
     ) {
         assert_eq!(describe_error(&error), expected);
@@ -455,7 +453,7 @@ mod test {
             print_outcome(Ok(snapshot)),
             ExitCode::from(EXIT_CODE_SUCCESS)
         );
-        let error = status::SnapshotError::ShmNotFound {
+        let error = SnapshotError::ShmNotFound {
             path: CLOCKBOUND_SHM_PATH.to_owned(),
         };
         assert_eq!(print_outcome(Err(error)), ExitCode::from(EXIT_CODE_FAILURE));

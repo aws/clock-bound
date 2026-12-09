@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 use nix::sys::time::{TimeSpec, TimeValLike};
 
 use crate::cbctl::render::describe_error;
-use crate::cbctl::status::{Snapshot, SnapshotError};
+use crate::cbctl::snapshot::{Snapshot, SnapshotError};
 use crate::daemon::autodetect::Autodetect;
 use crate::daemon::time::Duration as CBDuration;
 use crate::{ClockStatus, SHM_DEFAULT_PATH, TimeWindow, VMCLOCK_DEFAULT_PATH};

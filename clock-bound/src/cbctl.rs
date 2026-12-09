@@ -7,6 +7,7 @@
 //! Only built with the `daemon` feature, as `cbctl` is.
 
 mod render;
+mod snapshot;
 pub mod sources;
 pub mod status;
 pub mod waitsync;
