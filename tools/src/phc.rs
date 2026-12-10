@@ -1,7 +1,7 @@
 #![allow(clippy::cast_possible_wrap)]
+pub use crate::client_generic::{ClockBoundClientClock, TimeAndBoundAndStatus};
+use crate::client_generic::{ClockBoundClientError, ClockStatus};
 use clock_bound::daemon::io::tsc::{read_timestamp_counter_begin, read_timestamp_counter_end};
-pub use clock_bound_client_generic::{ClockBoundClientClock, TimeAndBoundAndStatus};
-use clock_bound_client_generic::{ClockBoundClientError, ClockStatus};
 use nix::errno::Errno;
 use std::{fs::File, path::PathBuf};
 

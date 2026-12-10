@@ -107,7 +107,7 @@ ClockBound reads from the VMClock to know that the clock is disrupted.
 
 If you would like to do testing of ClockBound, simulating various VMClock states, one possibility is to use the vmclock-updater CLI tool.
 
-See the vmclock-updater [README.md](../test/vmclock-updater/README.md) for more details.
+See the vmclock-updater section of the tools [README.md](../tools/README.md#vmclock-updater) for more details.
 
 ## Under the Hood
 

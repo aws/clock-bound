@@ -1,0 +1,35 @@
+[package]
+name = "tools"
+description = "Manual tools for exercising and inspecting ClockBound."
+license = "Apache-2.0"
+publish = false
+authors.workspace = true
+categories.workspace = true
+edition.workspace = true
+exclude.workspace = true
+keywords.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+anyhow = "1.0.100"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5.31", features = ["derive"] }
+clock-bound = { path = "../clock-bound", features = ["daemon", "test-utils"] }
+# Deliberately the published 2.x client, to check v2 clients against a v3 daemon.
+clock-bound-client = { version = "2.0" }
+errno = { version = "0.3.0", default-features = false }
+libc = { version = "0.2", default-features = false, features = [
+  "extra_traits",
+] }
+nix = { version = "0.26", features = ["feature", "time"] }
+serde = "1.0"
+serde_json = "1.0.145"
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = [
+  "fmt",
+  "json",
+  "registry",
+  "std",
+] }

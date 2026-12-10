@@ -5,8 +5,8 @@
 use clap::{Parser, ValueEnum};
 
 use clock_bound::daemon::time::clocks::{MonotonicRaw, RealTime};
-use clock_bound_client_generic::{ClockBoundClient, ClockBoundClientVersion};
-use clock_bound_phc_offset::autoconfigure_phc_reader;
+use tools::client_generic::{ClockBoundClient, ClockBoundClientVersion};
+use tools::phc::autoconfigure_phc_reader;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum ClockToCompare {

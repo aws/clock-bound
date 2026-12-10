@@ -342,16 +342,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "clock-bound-adjust-clock"
-version = "3.0.0-rc.0"
-dependencies = [
- "anyhow",
- "chrono",
- "clap",
- "clock-bound",
-]
-
-[[package]]
 name = "clock-bound-client"
 version = "2.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -361,24 +351,6 @@ dependencies = [
  "clock-bound-vmclock",
  "errno",
  "nix",
-]
-
-[[package]]
-name = "clock-bound-client-generic"
-version = "3.0.0-rc.0"
-dependencies = [
- "anyhow",
- "chrono",
- "clap",
- "clock-bound",
- "clock-bound-client",
- "nix",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -424,37 +396,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "clock-bound-now"
-version = "3.0.0-rc.0"
-dependencies = [
- "chrono",
- "clap",
- "clock-bound-client-generic",
- "serde",
- "serde_json",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "clock-bound-phc-offset"
-version = "3.0.0-rc.0"
-dependencies = [
- "anyhow",
- "clap",
- "clock-bound",
- "clock-bound-client-generic",
- "libc",
- "nix",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "clock-bound-shm"
 version = "2.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -483,16 +424,6 @@ dependencies = [
 
 [[package]]
 name = "clock-bound-vmclock-client-example"
-version = "3.0.0-rc.0"
-dependencies = [
- "byteorder",
- "clock-bound",
- "errno",
- "nix",
-]
-
-[[package]]
-name = "clock-bound-vmclock-client-test"
 version = "3.0.0-rc.0"
 dependencies = [
  "byteorder",
@@ -2542,6 +2473,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d56353a2a665ad0f41a421187180aab746c8c325620617ad883a99a1cbe66d2"
 
 [[package]]
+name = "tools"
+version = "3.0.0-rc.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "clock-bound",
+ "clock-bound-client",
+ "errno",
+ "libc",
+ "nix",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "tracing"
 version = "0.1.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2740,20 +2690,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "vmclock-updater"
-version = "3.0.0-rc.0"
-dependencies = [
- "byteorder",
- "clap",
- "clock-bound",
- "errno",
- "libc",
- "nix",
- "tracing",
- "tracing-subscriber",
-]
 
 [[package]]
 name = "vsimd"

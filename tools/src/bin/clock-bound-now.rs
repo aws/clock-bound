@@ -1,9 +1,7 @@
 //! A program to read the ClockBound SHM segment's earliest and latest bounds.
 
 use clap::Parser;
-use clock_bound_client_generic::{
-    ClockBoundClient, ClockBoundClientClock, ClockBoundClientVersion,
-};
+use tools::client_generic::{ClockBoundClient, ClockBoundClientClock, ClockBoundClientVersion};
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
