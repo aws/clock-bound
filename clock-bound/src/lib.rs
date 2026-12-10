@@ -17,11 +17,14 @@ pub mod client {
 // name to make it easier to keep typedefs of ClockBound 2.X types
 mod client_impl;
 
+mod error;
+
 pub use client_impl::Client;
 pub use client_impl::ClockStatus;
 pub use client_impl::Error;
 pub use client_impl::ErrorKind;
 pub use client_impl::TimeWindow;
+pub use error::{NowError, NowErrorKind, OpenError, OpenErrorKind};
 
 #[cfg(feature = "daemon")]
 pub mod cbctl;

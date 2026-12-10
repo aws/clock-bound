@@ -19,7 +19,7 @@ byteorder = "1"
 bytes = { version = "1", optional = true }
 chrono = { version = "0.4", optional = true }
 clap = { version = "4.5.50", features = ["derive"], optional = true }
-errno = { version = "0.3.0", default-features = false }
+errno = { version = "0.3.0", default-features = false, features = ["std"] }
 libc = { version = "0.2", default-features = false, features = [
   "extra_traits",
 ] }
@@ -31,7 +31,7 @@ serde_json = { version = "1.0.145", features = [
   "preserve_order",
   "raw_value",      # the structured log layer passes each record's values through unparsed
 ], optional = true }
-thiserror = { version = "2.0", optional = true }
+thiserror = "2.0"
 toml = { version = "1.1", default-features = false, features = [
   "parse",
   "serde",
@@ -91,7 +91,6 @@ daemon = [
   "dep:chrono",
   "dep:bytes",
   "dep:nom",
-  "dep:thiserror",
   "dep:toml",
   "dep:futures",
   "dep:md5",
@@ -115,7 +114,6 @@ test-utils = [] # Exposes shm writing utilities for testing workflows.
 algorithm = [
   "dep:chrono",
   "dep:serde",
-  "dep:thiserror",
   "dep:serde_json",
   "dep:md5",
   "tracing-subscriber/env-filter",
