@@ -4,17 +4,19 @@ use std::path::{Path, PathBuf};
 use errno::Errno;
 
 use super::Segment;
+use super::detail::Detail;
 
 /// A system call failed while accessing a shared memory segment.
 ///
-/// The underlying OS error is available as the error [`source`](std::error::Error::source).
+/// The explanation is available as the error [`source`](std::error::Error::source), and the
+/// underlying OS error as the source of that.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{segment} shared memory segment at {}: {detail}", .path.display())]
+#[error("{segment} shm {} syscall failed", .path.display())]
 pub struct Syscall {
     segment: Segment,
     path: PathBuf,
-    detail: String,
     #[source]
+    detail: Detail,
     errno: Errno,
 }
 
@@ -24,7 +26,7 @@ impl Syscall {
         Syscall {
             segment,
             path: path.to_path_buf(),
-            detail,
+            detail: Detail::with_errno(detail, errno),
             errno,
         }
     }
@@ -41,7 +43,7 @@ impl Syscall {
 
     /// Details about the failure.
     pub fn detail(&self) -> &str {
-        &self.detail
+        self.detail.as_str()
     }
 
     /// The errno the system call failed with.
@@ -57,7 +59,7 @@ mod test {
     use super::*;
 
     #[test]
-    fn display_names_segment_and_path_and_source_is_errno() {
+    fn display_names_segment_and_path_and_sources_are_detail_then_errno() {
         let error = Syscall::new(
             Segment::ClockBound,
             Path::new("/some/path"),
@@ -67,10 +69,12 @@ mod test {
         assert_eq!(error.errno(), Errno(libc::ENOMEM));
         assert_eq!(
             error.to_string(),
-            "ClockBound shared memory segment at /some/path: mmap failed"
+            "ClockBound shm /some/path syscall failed"
         );
+        let detail = error.source().expect("the detail is the source");
+        assert_eq!(detail.to_string(), "mmap failed");
         assert_eq!(
-            error.source().map(ToString::to_string),
+            detail.source().map(ToString::to_string),
             Some(Errno(libc::ENOMEM).to_string())
         );
     }

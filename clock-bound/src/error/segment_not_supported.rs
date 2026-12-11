@@ -19,10 +19,15 @@ pub enum SegmentNotSupported {
     /// new daemon version has a differing support for clock disruption than the version the
     /// client was opened against.
     #[error(
-        "the ClockBound daemon clock disruption support does not match whether the client reads the VMClock shared memory segment at {}",
+        "Disruption support mismatch at {}, disruption_support expected {expected_disruption}",
         .vmclock_shm_path.display()
     )]
-    VMClockSupportMismatch { vmclock_shm_path: PathBuf },
+    VMClockSupportMismatch {
+        vmclock_shm_path: PathBuf,
+        /// Whether the daemon has clock disruption support enabled, which the client is
+        /// expected to match by reading the VMClock segment.
+        expected_disruption: bool,
+    },
 }
 
 impl SegmentNotSupported {
@@ -31,9 +36,10 @@ impl SegmentNotSupported {
     ///
     /// Not expected with the current ClockBound daemon. Only expected after a daemon upgrade to a
     /// version with a differing support for clock disruption.
-    pub fn vmclock_support_mismatch(vmclock_shm_path: &Path) -> Self {
+    pub fn vmclock_support_mismatch(vmclock_shm_path: &Path, expected_disruption: bool) -> Self {
         SegmentNotSupported::VMClockSupportMismatch {
             vmclock_shm_path: vmclock_shm_path.to_path_buf(),
+            expected_disruption,
         }
     }
 }
@@ -49,14 +55,17 @@ mod test {
 
     #[test]
     fn vmclock_support_mismatch() {
-        let mismatch = SegmentNotSupported::vmclock_support_mismatch(path());
+        let mismatch = SegmentNotSupported::vmclock_support_mismatch(path(), true);
         assert!(matches!(
             mismatch,
-            SegmentNotSupported::VMClockSupportMismatch { .. }
+            SegmentNotSupported::VMClockSupportMismatch {
+                expected_disruption: true,
+                ..
+            }
         ));
         assert_eq!(
             mismatch.to_string(),
-            "the ClockBound daemon clock disruption support does not match whether the client reads the VMClock shared memory segment at /some/path"
+            "Disruption support mismatch at /some/path, disruption_support expected true"
         );
     }
 

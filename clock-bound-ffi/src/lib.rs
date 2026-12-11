@@ -5,7 +5,11 @@
 // Align with C naming conventions
 #![allow(non_camel_case_types)]
 
-use clock_bound::{Client, Error, ErrorKind};
+// The C API reports a flat kind / errno / detail error, which the ClockBound 2.X compatible
+// client returns as is.
+use clock_bound::client::{
+    ClockBoundClient as Client, ClockBoundError as Error, ClockBoundErrorKind as ErrorKind,
+};
 use clock_bound::{ClockStatus, SHM_DEFAULT_PATH, TimeWindow, VMCLOCK_DEFAULT_PATH};
 use core::ptr;
 use errno::Errno;
@@ -38,6 +42,7 @@ impl From<ErrorKind> for clockbound_err_kind {
                 clockbound_err_kind::CLOCKBOUND_ERR_SEGMENT_NOT_INITIALIZED
             }
             ErrorKind::SegmentMalformed => clockbound_err_kind::CLOCKBOUND_ERR_SEGMENT_MALFORMED,
+            ErrorKind::CausalityBreach => clockbound_err_kind::CLOCKBOUND_ERR_CAUSALITY_BREACH,
             ErrorKind::SegmentVersionNotSupported => {
                 clockbound_err_kind::CLOCKBOUND_ERR_SEGMENT_VERSION_NOT_SUPPORTED
             }

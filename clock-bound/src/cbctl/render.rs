@@ -1,6 +1,8 @@
 //! Rendering of values and errors for `cbctl` command output.
 
-use crate::Error;
+use std::error::Error as _;
+
+use crate::OpenError;
 use crate::daemon::time::tsc::{Frequency, Period, Skew};
 use crate::daemon::time::{Duration, Instant};
 
@@ -316,23 +318,21 @@ fn without_trailing_zeros(number: &str) -> &str {
     }
 }
 
-/// Format an [`Error`] into a human readable reason: the error kind, followed by the detail
-/// message when there is one.
-pub fn describe_error(error: &Error) -> String {
-    if error.detail.is_empty() {
-        format!("{:?}", error.kind)
-    } else {
-        format!("{:?}: {}", error.kind, error.detail)
+/// Format an [`OpenError`] into a human readable reason: the error kind, followed by the error
+/// message and, when there is one, its detail.
+pub fn describe_error(error: &OpenError) -> String {
+    match error.source() {
+        Some(detail) => format!("{:?}: {error}: {detail}", error.kind()),
+        None => format!("{:?}: {error}", error.kind()),
     }
 }
 
 #[cfg(test)]
 mod test {
-    use errno::Errno;
     use rstest::rstest;
 
     use super::*;
-    use crate::ErrorKind;
+    use crate::error::Segment;
 
     #[rstest]
     #[case(
@@ -552,29 +552,13 @@ mod test {
         assert_eq!(nanos(value), expected);
     }
 
-    /// Assert that a `describe_error` message always includes the error kind, with the detail
-    /// appended when present.
+    /// Assert that a `describe_error` message includes the error kind, followed by the message.
     #[test]
-    fn describe_error_prepends_kind_to_detail() {
-        let error = Error {
-            kind: ErrorKind::SegmentNotInitialized,
-            errno: Errno(0),
-            detail: String::from("waiting for the daemon"),
-        };
+    fn describe_error_prepends_kind_to_message() {
+        let error = OpenError::not_found(Segment::VMClock, std::path::Path::new("/dev/vmclock0"));
         assert_eq!(
             describe_error(&error),
-            "SegmentNotInitialized: waiting for the daemon"
+            "SegmentNotInitialized: VMClock shm /dev/vmclock0 not found"
         );
-    }
-
-    /// Assert that a `describe_error` message with no detail is just the error kind.
-    #[test]
-    fn describe_error_without_detail_is_kind_only() {
-        let error = Error {
-            kind: ErrorKind::Syscall,
-            errno: Errno(0),
-            detail: String::new(),
-        };
-        assert_eq!(describe_error(&error), "Syscall");
     }
 }

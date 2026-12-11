@@ -1,10 +1,12 @@
 //! A snapshot of the ClockBound daemon shared memory segment, for `cbctl`.
 
+use std::path::Path;
+
 use nix::sys::time::TimeSpec;
 
-use crate::client_impl::SegmentError;
-use crate::shm::{ShmError, TimeWindowWithCounter};
-use crate::{Client, Error, TimeWindow};
+use crate::error::Segment;
+use crate::shm::TimeWindowWithCounter;
+use crate::{Client, NowError, NowErrorKind, OpenError, TimeWindow};
 
 /// The values of one read of the ClockBound daemon shared memory segment, and `now()` on it.
 #[derive(Debug, Clone, PartialEq, bon::Builder)]
@@ -66,7 +68,7 @@ pub(crate) enum SnapshotError {
         /// The path of the segment.
         path: String,
         /// Why the segment cannot be read.
-        cause: Error,
+        cause: OpenError,
     },
 
     /// Disruption support is on, but the VMClock device cannot be read.
@@ -75,7 +77,7 @@ pub(crate) enum SnapshotError {
         /// The path of the VMClock device.
         path: String,
         /// Why the device cannot be read.
-        cause: Error,
+        cause: OpenError,
     },
 }
 
@@ -106,18 +108,62 @@ impl SnapshotError {
     }
 
     /// A [`SnapshotError::ShmUnreadable`] for the segment at `path`.
-    fn shm_unreadable(path: &str, cause: impl Into<Error>) -> SnapshotError {
+    fn shm_unreadable(path: &str, cause: OpenError) -> SnapshotError {
         SnapshotError::ShmUnreadable {
             path: path.to_owned(),
-            cause: cause.into(),
+            cause,
         }
     }
 
     /// A [`SnapshotError::VMClockUnreadable`] for the device at `path`.
-    fn vmclock_unreadable(path: &str, cause: impl Into<Error>) -> SnapshotError {
+    fn vmclock_unreadable(path: &str, cause: OpenError) -> SnapshotError {
         SnapshotError::VMClockUnreadable {
             path: path.to_owned(),
-            cause: cause.into(),
+            cause,
+        }
+    }
+
+    /// Classify the failure to open a [`Client`] on the segments at `clockbound_shm_path` and
+    /// `vmclock_shm_path`.
+    fn from_open(
+        error: OpenError,
+        clockbound_shm_path: &str,
+        vmclock_shm_path: &str,
+    ) -> SnapshotError {
+        if error.segment() == Segment::VMClock {
+            return SnapshotError::vmclock_unreadable(vmclock_shm_path, error);
+        }
+        if error.is_not_found() {
+            return SnapshotError::shm_not_found(clockbound_shm_path);
+        }
+        // Generation 0, a file shorter than its header while the daemon creates it, or a write
+        // that does not complete.
+        if error.is_incomplete() {
+            return SnapshotError::shm_incomplete(clockbound_shm_path);
+        }
+        SnapshotError::shm_unreadable(clockbound_shm_path, error)
+    }
+
+    /// Classify the failure to read the time from a [`Client`] opened on the segments at
+    /// `clockbound_shm_path` and `vmclock_shm_path`.
+    fn from_now(
+        error: NowError,
+        clockbound_shm_path: &str,
+        vmclock_shm_path: &str,
+    ) -> SnapshotError {
+        match error.segment() {
+            Some(Segment::VMClock) => SnapshotError::vmclock_unreadable(
+                vmclock_shm_path,
+                OpenError::from_now(Segment::VMClock, Path::new(vmclock_shm_path), error),
+            ),
+            // The writer kept updating the segment, and no consistent snapshot could be read.
+            _ if error.kind() == NowErrorKind::SegmentContended => {
+                SnapshotError::shm_incomplete(clockbound_shm_path)
+            }
+            _ => SnapshotError::shm_unreadable(
+                clockbound_shm_path,
+                OpenError::from_now(Segment::ClockBound, Path::new(clockbound_shm_path), error),
+            ),
         }
     }
 }
@@ -142,28 +188,12 @@ impl Snapshot {
                 counter: now_counter,
             },
             cb_snap,
-        ) = Client::open(clockbound_shm_path, vmclock_shm_path)
-            .and_then(|mut client| client.now_with_snapshot())
-            .map_err(|error| match error {
-                SegmentError::ClockBound(ShmError::SyscallError(_, errno))
-                    if errno.0 == libc::ENOENT =>
-                {
-                    SnapshotError::shm_not_found(clockbound_shm_path)
-                }
-                // Generation 0, a file shorter than its header while the daemon creates it, or a
-                // write that does not complete.
-                SegmentError::ClockBound(ShmError::SegmentNotInitialized(_)) => {
-                    SnapshotError::shm_incomplete(clockbound_shm_path)
-                }
-                SegmentError::ClockBound(error) => {
-                    SnapshotError::shm_unreadable(clockbound_shm_path, error)
-                }
-                SegmentError::DisruptionSupportMismatch(cause) => {
-                    SnapshotError::shm_unreadable(clockbound_shm_path, cause)
-                }
-                SegmentError::VMClock(cause) => {
-                    SnapshotError::vmclock_unreadable(vmclock_shm_path, cause)
-                }
+        ) = Client::new_with_paths(clockbound_shm_path, vmclock_shm_path)
+            .map_err(|error| SnapshotError::from_open(error, clockbound_shm_path, vmclock_shm_path))
+            .and_then(|mut client| {
+                client.now_with_snapshot().map_err(|error| {
+                    SnapshotError::from_now(error, clockbound_shm_path, vmclock_shm_path)
+                })
             })?;
 
         // The reader hands back its initial, empty snapshot while the daemon is in the middle of
@@ -196,15 +226,15 @@ impl Snapshot {
 mod test {
     use super::*;
     use crate::daemon::io::tsc::read_timestamp_counter_begin;
+    use crate::shm::ShmError;
     use crate::shm::header::ShmHeader;
     use crate::shm::{
         ClockErrorBound, ClockErrorBoundGeneric, ClockErrorBoundLayoutVersion, ShmWriter,
     };
     use crate::vmclock::shm::VMClockShmBody;
     use crate::vmclock::shm_writer::VMClockShmWriter;
-    use crate::{Client, ClockStatus, ErrorKind};
+    use crate::{Client, ClockStatus, OpenErrorKind};
 
-    use errno::Errno;
     use std::fs::OpenOptions;
     use std::mem::offset_of;
     use std::path::Path;
@@ -383,14 +413,9 @@ mod test {
         let result = Snapshot::read(&temp_paths.shm1, &temp_paths.vmclock);
         assert!(
             matches!(
-                result,
-                Err(SnapshotError::ShmUnreadable {
-                    cause: Error {
-                        kind: ErrorKind::SegmentVersionNotSupported,
-                        ..
-                    },
-                    ..
-                })
+                &result,
+                Err(SnapshotError::ShmUnreadable { cause, .. })
+                    if cause.kind() == OpenErrorKind::SegmentVersionNotSupported
             ),
             "{result:?}"
         );
@@ -514,13 +539,9 @@ mod test {
         assert!(
             matches!(
                 &result,
-                Err(SnapshotError::VMClockUnreadable {
-                    path,
-                    cause: Error {
-                        kind: ErrorKind::SegmentNotInitialized,
-                        ..
-                    },
-                }) if *path == paths.vmclock
+                Err(SnapshotError::VMClockUnreadable { path, cause })
+                    if *path == paths.vmclock
+                        && cause.kind() == OpenErrorKind::SegmentNotInitialized
             ),
             "{result:?}"
         );
@@ -558,38 +579,41 @@ mod test {
         let result = Snapshot::read(&temp_paths.shm1, &temp_paths.vmclock);
         assert!(
             matches!(
-                result,
-                Err(SnapshotError::ShmUnreadable {
-                    cause: Error {
-                        kind: ErrorKind::SegmentVersionNotSupported,
-                        ..
-                    },
-                    ..
-                })
+                &result,
+                Err(SnapshotError::ShmUnreadable { cause, .. })
+                    if cause.kind() == OpenErrorKind::SegmentVersionNotSupported
             ),
             "{result:?}"
         );
     }
 
-    /// Assert that a segment that cannot be opened is another error, with its errno. A path
-    /// under a regular file fails with `ENOTDIR` for any user, root included.
+    /// Assert that a path under a regular file, which fails with `ENOTDIR` for any user, root
+    /// included, is a segment that was not found.
     #[rstest]
-    fn read_segment_that_cannot_be_opened_is_unreadable_with_errno(temp_paths: TempPaths) {
+    fn read_segment_under_a_file_is_not_found(temp_paths: TempPaths) {
         std::fs::write(&temp_paths.shm1, b"").expect("write a regular file");
         let under_a_file = format!("{}/shm1", temp_paths.shm1);
 
         let result = Snapshot::read(&under_a_file, &temp_paths.vmclock);
         assert!(
+            matches!(&result, Err(SnapshotError::ShmNotFound { path }) if *path == under_a_file),
+            "{result:?}"
+        );
+    }
+
+    /// Assert that a segment that cannot be opened is another error, with its errno. A directory
+    /// cannot be mapped for any user, root included.
+    #[rstest]
+    fn read_segment_that_cannot_be_opened_is_unreadable_with_errno(temp_paths: TempPaths) {
+        std::fs::create_dir(&temp_paths.shm1).expect("create a directory at the segment path");
+
+        let result = Snapshot::read(&temp_paths.shm1, &temp_paths.vmclock);
+        assert!(
             matches!(
-                result,
-                Err(SnapshotError::ShmUnreadable {
-                    cause: Error {
-                        kind: ErrorKind::Syscall,
-                        errno: Errno(libc::ENOTDIR),
-                        ..
-                    },
-                    ..
-                })
+                &result,
+                Err(SnapshotError::ShmUnreadable { cause, .. })
+                    if cause.kind() == OpenErrorKind::Syscall
+                        && cause.errno().is_some_and(|errno| errno != 0)
             ),
             "{result:?}"
         );
@@ -629,12 +653,26 @@ mod test {
         "shm1"
     )]
     #[case::unreadable(
-        SnapshotError::shm_unreadable("shm1", ShmError::SegmentMalformed(String::new())),
+        SnapshotError::shm_unreadable(
+            "shm1",
+            OpenError::from_shm(
+                Segment::ClockBound,
+                Path::new("shm1"),
+                ShmError::SegmentMalformed(String::new())
+            )
+        ),
         "cannot read the ClockBound shared memory segment",
         "shm1"
     )]
     #[case::vmclock_unreadable(
-        SnapshotError::vmclock_unreadable("vmclock0", ShmError::SegmentMalformed(String::new())),
+        SnapshotError::vmclock_unreadable(
+            "vmclock0",
+            OpenError::from_shm(
+                Segment::VMClock,
+                Path::new("vmclock0"),
+                ShmError::SegmentMalformed(String::new())
+            )
+        ),
         "disruption support is on, but the VMClock device cannot be read",
         "vmclock0"
     )]

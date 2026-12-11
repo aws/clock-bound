@@ -2,14 +2,16 @@
 use std::path::{Path, PathBuf};
 
 use super::Segment;
+use super::detail::Detail;
 
 /// A shared memory segment content cannot be used.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{segment} shared memory segment at {} is malformed: {detail}", .path.display())]
+#[error("{segment} shm {} malformed", .path.display())]
 pub struct SegmentMalformed {
     segment: Segment,
     path: PathBuf,
-    detail: String,
+    #[source]
+    detail: Detail,
 }
 
 impl SegmentMalformed {
@@ -18,7 +20,7 @@ impl SegmentMalformed {
         SegmentMalformed {
             segment,
             path: path.to_path_buf(),
-            detail,
+            detail: Detail::new(detail),
         }
     }
 
@@ -34,12 +36,14 @@ impl SegmentMalformed {
 
     /// Details about the failure.
     pub fn detail(&self) -> &str {
-        &self.detail
+        self.detail.as_str()
     }
 }
 
 #[cfg(test)]
 mod test {
+    use std::error::Error as _;
+
     use super::*;
 
     #[test]
@@ -49,9 +53,11 @@ mod test {
             Path::new("/some/path"),
             String::from("bad magic"),
         );
+        assert_eq!(error.to_string(), "VMClock shm /some/path malformed");
         assert_eq!(
-            error.to_string(),
-            "VMClock shared memory segment at /some/path is malformed: bad magic"
+            error.source().map(ToString::to_string).as_deref(),
+            Some("bad magic")
         );
+        assert_eq!(error.detail(), "bad magic");
     }
 }

@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
-use clock_bound::{Client, ClockStatus, ErrorKind, TimeWindow};
+use clock_bound::{Client, ClockStatus, OpenErrorKind, TimeWindow};
 use nix::libc;
 use nix::sys::time::{TimeSpec, TimeValLike};
 use nix::time::{ClockId, clock_gettime};
@@ -391,8 +391,9 @@ async fn wait_for_synchronized(time_limit: Duration, interval: Duration) -> Resu
             },
             Err(error)
                 if matches!(
-                    error.kind,
-                    ErrorKind::SegmentNotInitialized | ErrorKind::SegmentVersionNotSupported
+                    error.kind(),
+                    OpenErrorKind::SegmentNotInitialized
+                        | OpenErrorKind::SegmentVersionNotSupported
                 ) =>
             {
                 format!("Client::new failed: {error:?}")

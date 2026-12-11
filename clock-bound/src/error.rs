@@ -4,15 +4,11 @@
 //! [`Display`](std::fmt::Display) and [`source`](std::error::Error::source) for the details: the
 //! representation behind each error is private and may change.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the client does not build these errors yet")
-)]
-
 use std::path::Path;
 
 use crate::shm::ShmError;
 
+mod detail;
 mod segment;
 mod segment_contended;
 mod segment_malformed;
@@ -53,7 +49,7 @@ pub enum OpenErrorKind {
 }
 
 /// Error returned when opening a [`Client`](crate::Client).
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 #[error(transparent)]
 pub struct OpenError(OpenErrorRepr);
 
@@ -76,6 +72,16 @@ impl OpenError {
             OpenErrorRepr::Syscall(error) => Some(error.errno().0),
             _ => None,
         }
+    }
+
+    /// No `segment` exists at `path`.
+    pub(crate) fn not_found(segment: Segment, path: &Path) -> Self {
+        SegmentNotInitialized::not_found(segment, path).into()
+    }
+
+    /// `path` cannot be used to open `segment`.
+    pub(crate) fn invalid_path(segment: Segment, path: &Path) -> Self {
+        SegmentNotInitialized::invalid_path(segment, path).into()
     }
 
     /// Classify a [`ShmError`] returned while opening `segment` at `path`.
@@ -106,6 +112,41 @@ impl OpenError {
                 SegmentNotInitialized::from(SegmentContended::new(segment, path, detail)).into()
             }
             error => OpenError::from_shm(segment, path, error),
+        }
+    }
+
+    /// The segment the failure is about.
+    #[cfg(feature = "daemon")]
+    pub(crate) fn segment(&self) -> Segment {
+        match &self.0 {
+            OpenErrorRepr::Syscall(error) => error.segment(),
+            OpenErrorRepr::SegmentNotInitialized(error) => error.segment(),
+            OpenErrorRepr::SegmentMalformed(error) => error.segment(),
+            OpenErrorRepr::SegmentVersionNotSupported(error) => error.segment(),
+        }
+    }
+
+    /// Whether no segment exists at the path.
+    #[cfg(feature = "daemon")]
+    pub(crate) fn is_not_found(&self) -> bool {
+        match &self.0 {
+            OpenErrorRepr::Syscall(error) => error.errno().0 == libc::ENOENT,
+            OpenErrorRepr::SegmentNotInitialized(error) => {
+                matches!(error, SegmentNotInitialized::NotFound { .. })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the segment exists, but its writer has not completed writing it yet.
+    #[cfg(feature = "daemon")]
+    pub(crate) fn is_incomplete(&self) -> bool {
+        match &self.0 {
+            OpenErrorRepr::SegmentNotInitialized(error) => matches!(
+                error,
+                SegmentNotInitialized::NotInitialized { .. } | SegmentNotInitialized::Contended(_)
+            ),
+            _ => false,
         }
     }
 
@@ -150,7 +191,7 @@ pub enum NowErrorKind {
 }
 
 /// Error returned by [`Client::now`](crate::Client::now).
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 #[error(transparent)]
 pub struct NowError(NowErrorRepr);
 
@@ -161,6 +202,39 @@ impl NowError {
             NowErrorRepr::SegmentMalformed(_) => NowErrorKind::SegmentMalformed,
             NowErrorRepr::SegmentNotSupported(_) => NowErrorKind::SegmentNotSupported,
             NowErrorRepr::SegmentContended(_) => NowErrorKind::SegmentContended,
+        }
+    }
+
+    /// The ClockBound daemon's clock disruption support no longer matches whether the client
+    /// reads the VMClock segment at `vmclock_shm_path`.
+    pub(crate) fn vmclock_support_mismatch(
+        vmclock_shm_path: &Path,
+        expected_disruption: bool,
+    ) -> Self {
+        SegmentNotSupported::vmclock_support_mismatch(vmclock_shm_path, expected_disruption).into()
+    }
+
+    /// Whether the failure is a mismatch between the daemon's clock disruption support and
+    /// whether the client reads the VMClock segment.
+    pub(crate) fn is_vmclock_support_mismatch(&self) -> bool {
+        matches!(
+            self.0,
+            NowErrorRepr::SegmentNotSupported(SegmentNotSupported::VMClockSupportMismatch { .. })
+        )
+    }
+
+    /// The segment the failure is about, if it is about a single one.
+    #[cfg(feature = "daemon")]
+    pub(crate) fn segment(&self) -> Option<Segment> {
+        match &self.0 {
+            NowErrorRepr::SegmentMalformed(error) => Some(error.segment()),
+            NowErrorRepr::SegmentContended(error) => Some(error.segment()),
+            NowErrorRepr::SegmentNotSupported(SegmentNotSupported::VersionNotSupported(error)) => {
+                Some(error.segment())
+            }
+            NowErrorRepr::SegmentNotSupported(SegmentNotSupported::VMClockSupportMismatch {
+                ..
+            }) => None,
         }
     }
 
@@ -237,6 +311,8 @@ impl_from_detail!(
 
 #[cfg(test)]
 mod test {
+    use std::collections::BTreeSet;
+
     use errno::Errno;
     use rstest::rstest;
 
@@ -258,14 +334,14 @@ mod test {
             ShmError::SyscallError(String::from("mmap failed"), Errno(libc::ENOMEM)),
         );
         assert_eq!(
-            error,
-            Syscall::new(
+            error.0,
+            OpenError::from(Syscall::new(
                 Segment::ClockBound,
                 path(),
                 String::from("mmap failed"),
                 Errno(libc::ENOMEM)
-            )
-            .into()
+            ))
+            .0
         );
     }
 
@@ -304,8 +380,8 @@ mod test {
         #[case] expected: OpenError,
     ) {
         assert_eq!(
-            OpenError::from_shm(Segment::VMClock, path(), shm_error),
-            expected
+            OpenError::from_shm(Segment::VMClock, path(), shm_error).0,
+            expected.0
         );
     }
 
@@ -316,13 +392,14 @@ mod test {
                 Segment::ClockBound,
                 path(),
                 ShmError::SegmentNotInitialized(detail()),
-            ),
-            SegmentNotInitialized::from(SegmentContended::new(
+            )
+            .0,
+            OpenError::from(SegmentNotInitialized::from(SegmentContended::new(
                 Segment::ClockBound,
                 path(),
                 detail()
-            ))
-            .into()
+            )))
+            .0
         );
     }
 
@@ -333,12 +410,14 @@ mod test {
                 Segment::ClockBound,
                 path(),
                 ShmError::SegmentVersionNotSupported(detail())
-            ),
+            )
+            .0,
             OpenError::from_shm(
                 Segment::ClockBound,
                 path(),
                 ShmError::SegmentVersionNotSupported(detail())
             )
+            .0
         );
     }
 
@@ -372,8 +451,8 @@ mod test {
         #[case] expected: NowError,
     ) {
         assert_eq!(
-            NowError::from_shm(Segment::ClockBound, path(), shm_error),
-            expected
+            NowError::from_shm(Segment::ClockBound, path(), shm_error).0,
+            expected.0
         );
     }
 
@@ -382,28 +461,193 @@ mod test {
     fn open_error_from_now_keeps_shared_errors() {
         let malformed = SegmentMalformed::new(Segment::VMClock, path(), detail());
         assert_eq!(
-            OpenError::from_now(Segment::VMClock, path(), malformed.clone().into()),
-            malformed.into()
+            OpenError::from_now(Segment::VMClock, path(), malformed.clone().into()).0,
+            OpenError::from(malformed).0
         );
+
         let version = SegmentVersionNotSupported::new(Segment::VMClock, path(), detail());
         assert_eq!(
             OpenError::from_now(
                 Segment::VMClock,
                 path(),
                 SegmentNotSupported::from(version.clone()).into()
-            ),
-            version.into()
+            )
+            .0,
+            OpenError::from(version).0
         );
-        let mismatch = SegmentNotSupported::vmclock_support_mismatch(path());
+
+        let mismatch = SegmentNotSupported::vmclock_support_mismatch(path(), true);
         assert_eq!(
-            OpenError::from_now(Segment::VMClock, path(), mismatch.clone().into()),
-            SegmentNotInitialized::not_initialized(Segment::VMClock, path(), mismatch.to_string())
-                .into()
+            OpenError::from_now(Segment::VMClock, path(), mismatch.clone().into()).0,
+            OpenError::from(SegmentNotInitialized::not_initialized(
+                Segment::VMClock,
+                path(),
+                mismatch.to_string()
+            ))
+            .0
         );
+
         let contended = SegmentContended::new(Segment::VMClock, path(), detail());
         assert_eq!(
-            OpenError::from_now(Segment::VMClock, path(), contended.clone().into()),
-            SegmentNotInitialized::from(contended).into()
+            OpenError::from_now(Segment::VMClock, path(), contended.clone().into()).0,
+            OpenError::from(SegmentNotInitialized::from(contended)).0
         );
+    }
+
+    /// The longest `Display` output of an error, in characters, when its segment is at a default
+    /// path. The explanation of a failure belongs in the error `source`, not in `Display`.
+    const MAX_DISPLAY_LEN: usize = 128;
+
+    /// An explanation far longer than any a segment reader produces.
+    fn long_detail() -> String {
+        "x".repeat(512)
+    }
+
+    /// The segments, and the default path of each.
+    ///
+    /// The `match` has no wildcard arm: adding a [`Segment`] fails to compile here until it is
+    /// listed, and then fails `all_segments_are_listed` until `SEGMENT_COUNT` is raised.
+    const SEGMENT_COUNT: usize = 2;
+
+    fn segment_index(segment: Segment) -> usize {
+        match segment {
+            Segment::ClockBound => 0,
+            Segment::VMClock => 1,
+        }
+    }
+
+    fn default_path(segment: Segment) -> &'static Path {
+        Path::new(match segment {
+            Segment::ClockBound => crate::SHM_DEFAULT_PATH,
+            Segment::VMClock => crate::VMCLOCK_DEFAULT_PATH,
+        })
+    }
+
+    fn all_segments() -> [Segment; SEGMENT_COUNT] {
+        [Segment::ClockBound, Segment::VMClock]
+    }
+
+    /// The index of a variant of [`OpenErrorRepr`] or of the error nested in it.
+    ///
+    /// The `match` has no wildcard arm: adding a variant fails to compile here until it is given
+    /// an index, and then fails `open_error_samples_cover_every_variant` until `OPEN_VARIANTS` is
+    /// raised and a sample of the variant is built in `open_errors`.
+    const OPEN_VARIANTS: usize = 7;
+
+    fn open_variant(error: &OpenError) -> usize {
+        match &error.0 {
+            OpenErrorRepr::Syscall(_) => 0,
+            OpenErrorRepr::SegmentNotInitialized(error) => match error {
+                SegmentNotInitialized::NotFound { .. } => 1,
+                SegmentNotInitialized::InvalidPath { .. } => 2,
+                SegmentNotInitialized::NotInitialized { .. } => 3,
+                SegmentNotInitialized::Contended(_) => 4,
+            },
+            OpenErrorRepr::SegmentMalformed(_) => 5,
+            OpenErrorRepr::SegmentVersionNotSupported(_) => 6,
+        }
+    }
+
+    /// One sample of every [`OpenError`] variant for `segment` at its default path.
+    fn open_errors(segment: Segment) -> Vec<OpenError> {
+        let path = default_path(segment);
+        vec![
+            Syscall::new(segment, path, long_detail(), Errno(libc::ENOMEM)).into(),
+            SegmentNotInitialized::not_found(segment, path).into(),
+            SegmentNotInitialized::invalid_path(segment, path).into(),
+            SegmentNotInitialized::not_initialized(segment, path, long_detail()).into(),
+            SegmentNotInitialized::from(SegmentContended::new(segment, path, long_detail())).into(),
+            SegmentMalformed::new(segment, path, long_detail()).into(),
+            SegmentVersionNotSupported::new(segment, path, long_detail()).into(),
+        ]
+    }
+
+    /// The index of a variant of [`NowErrorRepr`] or of the error nested in it. Exhaustive like
+    /// [`open_variant`].
+    const NOW_VARIANTS: usize = 5;
+
+    fn now_variant(error: &NowError) -> usize {
+        match &error.0 {
+            NowErrorRepr::SegmentMalformed(_) => 0,
+            NowErrorRepr::SegmentNotSupported(error) => match error {
+                SegmentNotSupported::VersionNotSupported(_) => 1,
+                SegmentNotSupported::VMClockSupportMismatch {
+                    expected_disruption: true,
+                    ..
+                } => 2,
+                SegmentNotSupported::VMClockSupportMismatch {
+                    expected_disruption: false,
+                    ..
+                } => 3,
+            },
+            NowErrorRepr::SegmentContended(_) => 4,
+        }
+    }
+
+    /// One sample of every [`NowError`] variant for `segment` at its default path.
+    fn now_errors(segment: Segment) -> Vec<NowError> {
+        let path = default_path(segment);
+        vec![
+            SegmentMalformed::new(segment, path, long_detail()).into(),
+            SegmentNotSupported::from(SegmentVersionNotSupported::new(
+                segment,
+                path,
+                long_detail(),
+            ))
+            .into(),
+            SegmentNotSupported::vmclock_support_mismatch(path, true).into(),
+            SegmentNotSupported::vmclock_support_mismatch(path, false).into(),
+            SegmentContended::new(segment, path, long_detail()).into(),
+        ]
+    }
+
+    #[test]
+    fn all_segments_are_listed() {
+        let indexes: BTreeSet<_> = all_segments().into_iter().map(segment_index).collect();
+        assert_eq!(indexes, (0..SEGMENT_COUNT).collect());
+    }
+
+    #[test]
+    fn open_error_samples_cover_every_variant() {
+        for segment in all_segments() {
+            let indexes: BTreeSet<_> = open_errors(segment).iter().map(open_variant).collect();
+            assert_eq!(indexes, (0..OPEN_VARIANTS).collect(), "{segment}");
+        }
+    }
+
+    #[test]
+    fn now_error_samples_cover_every_variant() {
+        for segment in all_segments() {
+            let indexes: BTreeSet<_> = now_errors(segment).iter().map(now_variant).collect();
+            assert_eq!(indexes, (0..NOW_VARIANTS).collect(), "{segment}");
+        }
+    }
+
+    /// Assert that no error is longer than [`MAX_DISPLAY_LEN`] with its segment at a default path,
+    /// whatever its explanation says, and that the explanation stays out of `Display`.
+    #[test]
+    fn display_is_short_for_every_error() {
+        let errors = all_segments().into_iter().flat_map(|segment| {
+            let open = open_errors(segment)
+                .into_iter()
+                .map(|error| Box::new(error) as Box<dyn std::error::Error>);
+            let now = now_errors(segment)
+                .into_iter()
+                .map(|error| Box::new(error) as Box<dyn std::error::Error>);
+            open.chain(now)
+        });
+
+        for error in errors {
+            let message = error.to_string();
+            let len = message.chars().count();
+            assert!(
+                len <= MAX_DISPLAY_LEN,
+                "{len} characters, over the {MAX_DISPLAY_LEN} limit: {message}"
+            );
+            assert!(
+                !message.contains(&long_detail()),
+                "the explanation belongs in the source: {message}"
+            );
+        }
     }
 }

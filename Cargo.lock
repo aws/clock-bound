@@ -443,7 +443,6 @@ version = "3.0.0-rc.0"
 dependencies = [
  "byteorder",
  "clock-bound",
- "errno",
  "nix",
 ]
 

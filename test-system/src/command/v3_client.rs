@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
-use clock_bound::{Client, ClockStatus, Error, ErrorKind};
+use clock_bound::{Client, ClockStatus, OpenError, OpenErrorKind};
 use tracing::info;
 
 use crate::runtime::{
@@ -79,7 +79,7 @@ async fn run_test(args: &Args) -> Result<()> {
 
     match new_client() {
         Ok(_) => bail!("Client::new succeeded before the daemon runs for the first time."),
-        Err(error) if error.kind == ErrorKind::SegmentNotInitialized => {}
+        Err(error) if error.kind() == OpenErrorKind::SegmentNotInitialized => {}
         Err(error) => bail!(
             "Client::new expected to fail with `SegmentNotInitialized`, but instead failed with: {error:?}"
         ),
@@ -88,7 +88,7 @@ async fn run_test(args: &Args) -> Result<()> {
     let clockbound = spawn_clockbound(&chronyd, &options)?;
     let mut client = match wait_for_client(STARTUP_GRACE_PERIOD, READ_INTERVAL).await {
         Ok(client) => client,
-        Err(error) if error.kind == ErrorKind::SegmentNotInitialized => bail!(
+        Err(error) if error.kind() == OpenErrorKind::SegmentNotInitialized => bail!(
             "no client could be created within {STARTUP_GRACE_PERIOD:?} of the daemon starting: {error:?}"
         ),
         Err(error) => bail!(
@@ -137,14 +137,15 @@ async fn run_test(args: &Args) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Returns the last error from [`Client::new`]: a [`ErrorKind::SegmentNotInitialized`] once the
+/// Returns the last error from [`Client::new`]: a [`OpenErrorKind::SegmentNotInitialized`] once the
 /// grace period has passed, or any other error immediately.
-async fn wait_for_client(grace_period: Duration, interval: Duration) -> Result<Client, Error> {
+async fn wait_for_client(grace_period: Duration, interval: Duration) -> Result<Client, OpenError> {
     let deadline = Instant::now() + grace_period;
     loop {
         match new_client() {
             Err(error)
-                if error.kind == ErrorKind::SegmentNotInitialized && Instant::now() < deadline =>
+                if error.kind() == OpenErrorKind::SegmentNotInitialized
+                    && Instant::now() < deadline =>
             {
                 tokio::time::sleep(interval).await;
             }
@@ -219,11 +220,11 @@ async fn read_repeatedly(
 }
 
 /// Creates a client with [`Client::new`], logging the outcome.
-fn new_client() -> Result<Client, Error> {
+fn new_client() -> Result<Client, OpenError> {
     let result = Client::new();
     match &result {
         Ok(_) => info!("client created"),
-        Err(error) => info!("client creation failed: {}", error.detail),
+        Err(error) => info!(%error, "client creation failed"),
     }
     result
 }

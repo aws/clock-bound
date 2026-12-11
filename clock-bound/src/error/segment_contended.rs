@@ -3,14 +3,16 @@
 use std::path::{Path, PathBuf};
 
 use super::Segment;
+use super::detail::Detail;
 
 /// The writer kept updating a shared memory segment, and no consistent snapshot could be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("no consistent snapshot of the {segment} shared memory segment at {}: {detail}", .path.display())]
+#[error("no consistent snapshot of {segment} shm {}", .path.display())]
 pub struct SegmentContended {
     segment: Segment,
     path: PathBuf,
-    detail: String,
+    #[source]
+    detail: Detail,
 }
 
 impl SegmentContended {
@@ -19,7 +21,7 @@ impl SegmentContended {
         SegmentContended {
             segment,
             path: path.to_path_buf(),
-            detail,
+            detail: Detail::new(detail),
         }
     }
 
@@ -35,12 +37,14 @@ impl SegmentContended {
 
     /// Details about the failure.
     pub fn detail(&self) -> &str {
-        &self.detail
+        self.detail.as_str()
     }
 }
 
 #[cfg(test)]
 mod test {
+    use std::error::Error as _;
+
     use super::*;
 
     #[test]
@@ -52,7 +56,11 @@ mod test {
         );
         assert_eq!(
             error.to_string(),
-            "no consistent snapshot of the ClockBound shared memory segment at /some/path: detail"
+            "no consistent snapshot of ClockBound shm /some/path"
+        );
+        assert_eq!(
+            error.source().map(ToString::to_string).as_deref(),
+            Some("detail")
         );
     }
 }

@@ -1,14 +1,15 @@
 //! A client library to communicate with ClockBound daemon. This client library is written in pure Rust.
 //!
+use crate::error::{NowError, OpenError, Segment};
 pub use crate::shm::ClockStatus;
 use crate::shm::SHM_DEFAULT_PATH;
 use crate::shm::ShmReader;
-use crate::shm::{ClockErrorBoundV3, ShmError, TimeWindowWithCounter};
+use crate::shm::{ClockErrorBoundV3, TimeWindowWithCounter};
 use crate::vmclock::shm::VMCLOCK_DEFAULT_PATH;
 use crate::vmclock::shm_reader::VMClockShmReader;
-use errno::Errno;
 use nix::sys::time::TimeSpec;
-use std::path::Path;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
 /// The ClockBound Client
 ///
@@ -27,8 +28,8 @@ impl Client {
     /// Use default paths to the two shared memory segments.
     ///
     /// # Errors
-    /// Returns [`Error`] if the shared memory segments cannot be open or accessed.
-    pub fn new() -> Result<Client, Error> {
+    /// Returns [`OpenError`] if the shared memory segments cannot be open or accessed.
+    pub fn new() -> Result<Client, OpenError> {
         Self::new_with_path(SHM_DEFAULT_PATH)
     }
 
@@ -37,12 +38,12 @@ impl Client {
     /// The client accesses two shared memory segments. One written to by the ClockBound daemon.
     /// The second one by the VMClock device (if available).
     ///
-    /// Specify the path to the shared memory segment written to by the VMClock device.
+    /// Specify the path to the VMClock device shared memory segment.
     /// Use the default paths to the ClockBound daemon shared memory segment.
     ///
     /// # Errors
-    /// Returns [`Error`] if the shared memory segments cannot be open or accessed.
-    pub fn new_with_path(clockbound_shm_path: &str) -> Result<Client, Error> {
+    /// Returns [`OpenError`] if the shared memory segments cannot be open or accessed.
+    pub fn new_with_path(clockbound_shm_path: &str) -> Result<Client, OpenError> {
         Self::new_with_paths(clockbound_shm_path, VMCLOCK_DEFAULT_PATH)
     }
 
@@ -54,50 +55,26 @@ impl Client {
     /// Explicitly specifies the paths to the two shared memory segments.
     ///
     /// # Errors
-    /// Returns [`Error`] if the shared memory segments cannot be open or accessed.
+    /// Returns [`OpenError`] if the shared memory segments cannot be open or accessed. This
+    /// includes the ClockBound daemon being in the middle of updating or re-initializing its
+    /// segment, reported as
+    /// [`OpenErrorKind::SegmentNotInitialized`](crate::OpenErrorKind::SegmentNotInitialized):
+    /// retrying later is expected to succeed.
     pub fn new_with_paths(
         clockbound_shm_path: &str,
         vmclock_shm_path: &str,
-    ) -> Result<Client, Error> {
-        // Fail early if the provided shared memory path does not exist.
-        if !Path::new(clockbound_shm_path).exists() {
-            let detail = format!(
-                "Path to clockbound daemon shared memory segment does not exist: {clockbound_shm_path}"
-            );
-            let error = Error {
-                kind: ErrorKind::SegmentNotInitialized,
-                detail,
-                errno: Errno(0),
-            };
-            return Err(error);
-        }
-
-        Ok(Self::open(clockbound_shm_path, vmclock_shm_path)?)
-    }
-
-    /// Open the two shared memory segments, with an error that says which one failed.
-    /// [`Client::new_with_paths`] calls it after checking that the ClockBound segment's path
-    /// exists, and `cbctl` calls it without that check.
-    pub(crate) fn open(
-        clockbound_shm_path: &str,
-        vmclock_shm_path: &str,
-    ) -> Result<Client, SegmentError> {
+    ) -> Result<Client, OpenError> {
         // Create the clockbound shared memory accessor
-        let mut clockbound_shm =
-            ClockBoundSHM::new(clockbound_shm_path).map_err(SegmentError::ClockBound)?;
+        let mut clockbound_shm = ClockBoundSHM::new(clockbound_shm_path)?;
 
         // Read the segment to determine whether the daemon has been instructed to provide support
         // for clock disruption. If true, the VMClock will be accessed.
-        let cb_snapshot = clockbound_shm
-            .snapshot()
-            .map_err(SegmentError::ClockBound)?;
+        let clock_disruption_support_enabled = clockbound_shm
+            .initial_snapshot()?
+            .clock_disruption_support_enabled();
 
         // Create the VMClock shared memory accessor
-        let vmclock_shm = VMClockSHM::new(
-            vmclock_shm_path,
-            cb_snapshot.clock_disruption_support_enabled(),
-        )
-        .map_err(SegmentError::VMClock)?;
+        let vmclock_shm = VMClockSHM::new(vmclock_shm_path, clock_disruption_support_enabled)?;
 
         Ok(Client {
             clockbound_shm,
@@ -115,12 +92,13 @@ impl Client {
     /// free-running, or ...
     ///
     /// # Errors
-    /// Returns [`Error`] if the shared memory segments cannot be open or accessed.
-    pub fn now(&mut self) -> Result<TimeWindow, Error> {
+    /// Returns [`NowError`] if a consistent snapshot of the shared memory segments cannot be
+    /// read, or if their content cannot be used.
+    pub fn now(&mut self) -> Result<TimeWindow, NowError> {
         // The very first thing to do is to read from the ClockBound shared memory segment, take a
         // snapshot to obtain the clock parameters and bound on error, and create a timestamp.
-        let cb_snap = self.clockbound_shm.snapshot()?;
-        Ok(Self::time_from_snapshot(cb_snap, &mut self.vmclock_shm)?.time_window)
+        let (cb_snap, cb_path) = self.clockbound_shm.snapshot()?;
+        Ok(Self::time_from_snapshot(cb_snap, cb_path, &mut self.vmclock_shm)?.time_window)
     }
 
     /// The time window at the current counter value, with its counter value, and a copy of the
@@ -128,53 +106,43 @@ impl Client {
     #[cfg(feature = "daemon")]
     pub(crate) fn now_with_snapshot(
         &mut self,
-    ) -> Result<(TimeWindowWithCounter, ClockErrorBoundV3), SegmentError> {
-        let cb_snap = *self
-            .clockbound_shm
-            .snapshot()
-            .map_err(SegmentError::ClockBound)?;
-        let now = Self::time_from_snapshot(&cb_snap, &mut self.vmclock_shm)?;
+    ) -> Result<(TimeWindowWithCounter, ClockErrorBoundV3), NowError> {
+        let (cb_snap, cb_path) = self.clockbound_shm.snapshot()?;
+        let cb_snap = *cb_snap;
+        let now = Self::time_from_snapshot(&cb_snap, cb_path, &mut self.vmclock_shm)?;
         Ok((now, cb_snap))
     }
 
     /// The time window at the current counter value, from the clock parameters in `cb_snap`.
     ///
-    /// Fails with [`SegmentError::DisruptionSupportMismatch`] if `vmclock_shm` holds a reader while
-    /// `cb_snap` has disruption support off, or the reverse. Sets the clock status to `Disrupted`
-    /// if the VMClock disruption marker differs from `cb_snap`'s.
+    /// Fails with a [`NowError`] reporting a VMClock support mismatch if the client holds a VMClock
+    /// reader while `cb_snap` has disruption support off, or the reverse. Sets the clock status to
+    /// `Disrupted` if the VMClock disruption marker differs from `cb_snap`'s.
     fn time_from_snapshot(
         cb_snap: &ClockErrorBoundV3,
+        cb_path: &Path,
         vmclock_shm: &mut VMClockSHM,
-    ) -> Result<TimeWindowWithCounter, SegmentError> {
+    ) -> Result<TimeWindowWithCounter, NowError> {
         let mut clock_bound_now_result = cb_snap
             .now_with_counter()
-            .map_err(SegmentError::ClockBound)?;
+            .map_err(|error| NowError::from_shm(Segment::ClockBound, cb_path, error))?;
 
         // If SHM disruption support and VMClock does not match, error out
         //
         // This is truly unexpected. This logic is checked on init, as disruption support
         // should not change during the lifetime of an environment (it should not suddenly change
         // to being virtualized)
-        if let Some(reason) = Self::is_vmclock_state_mismatch(
+        let daemon_support_enabled = cb_snap.clock_disruption_support_enabled();
+        if Self::is_vmclock_state_mismatch(
             vmclock_shm.vmclock_shm_reader.is_some(),
-            cb_snap.clock_disruption_support_enabled(),
-        ) {
-            let vmclock_shm_path = &vmclock_shm.vmclock_shm_path;
-            let detail = match reason {
-                VMClockSupportMismatch::DaemonDisabled => format!(
-                    "Unexpected: Daemon disabled VMClock support, but client reads VMClock shared memory segment: {vmclock_shm_path}"
-                ),
-                VMClockSupportMismatch::DaemonEnabled => format!(
-                    "Unexpected: Daemon enabled VMClock support, but client does not read VMClock shared memory segment: {vmclock_shm_path}"
-                ),
-            };
-
-            let error = Error {
-                kind: ErrorKind::SegmentNotInitialized,
-                detail,
-                errno: Errno(0),
-            };
-            return Err(SegmentError::DisruptionSupportMismatch(error));
+            daemon_support_enabled,
+        )
+        .is_some()
+        {
+            return Err(NowError::vmclock_support_mismatch(
+                &vmclock_shm.vmclock_shm_path,
+                daemon_support_enabled,
+            ));
         }
 
         // Check whether the clock is disrupted. If the support to capture the clock disruption
@@ -182,9 +150,7 @@ impl Client {
         // VMClock shared memory is successfully read, this compares the value of the disruption
         // marker between the clockbound daemon and the VMClock. If these disagree, a disruption
         // has occurred, and the clockbound daemon has not recovered from it yet.
-        let is_disrupted = vmclock_shm
-            .is_disrupted(cb_snap.disruption_marker())
-            .map_err(|error| SegmentError::VMClock(error.into()))?;
+        let is_disrupted = vmclock_shm.is_disrupted(cb_snap.disruption_marker())?;
 
         // If the clock is disrupted, overwrite the status
         if is_disrupted {
@@ -239,8 +205,7 @@ pub struct TimeWindow {
 
 /// `ClockBoundSHM` handles access to the shared memory segment populated by the ClockBound daemon.
 struct ClockBoundSHM {
-    #[expect(dead_code)]
-    clockbound_shm_path: String,
+    path: PathBuf,
     clockbound_shm_reader: ShmReader,
 }
 
@@ -248,26 +213,57 @@ impl ClockBoundSHM {
     /// Create a new [`ClockBoundSHM`] and open the shared memory segment for reading.
     ///
     /// # Errors
-    /// Returns a [`ShmError`] if the segment cannot be opened, or if its content is
+    /// Returns an [`OpenError`] if the segment does not exist, cannot be mapped, or its content is
     /// uninitialized, unparseable, or otherwise malformed.
-    fn new(clockbound_shm_path: &str) -> Result<ClockBoundSHM, ShmError> {
-        let shm_reader = ShmReader::new(Path::new(clockbound_shm_path))?;
+    fn new(clockbound_shm_path: &str) -> Result<ClockBoundSHM, OpenError> {
+        let path = Path::new(clockbound_shm_path);
 
+        // A path holding a NUL byte cannot be passed to the OS.
+        if path.as_os_str().as_bytes().contains(&0) {
+            return Err(OpenError::invalid_path(Segment::ClockBound, path));
+        }
+
+        // Fail early if the provided shared memory path does not exist.
+        if !path.exists() {
+            return Err(OpenError::not_found(Segment::ClockBound, path));
+        }
+
+        let shm_reader = ShmReader::new(path)
+            .map_err(|error| OpenError::from_shm(Segment::ClockBound, path, error))?;
         Ok(ClockBoundSHM {
-            clockbound_shm_path: String::from(clockbound_shm_path),
+            path: path.to_path_buf(),
             clockbound_shm_reader: shm_reader,
         })
     }
 
-    /// Returns a snapshot of the shared memory segment last populated by the ClockBound daemon.
-    fn snapshot(&mut self) -> Result<&ClockErrorBoundV3, ShmError> {
-        self.clockbound_shm_reader.snapshot()
+    /// Returns the first snapshot of the segment, taken when opening the client.
+    ///
+    /// # Errors
+    /// Returns an [`OpenError`] if no consistent snapshot can be read, e.g. because the daemon
+    /// kept updating the segment.
+    fn initial_snapshot(&mut self) -> Result<&ClockErrorBoundV3, OpenError> {
+        self.clockbound_shm_reader
+            .snapshot()
+            .map_err(|error| OpenError::from_snapshot(Segment::ClockBound, &self.path, error))
+    }
+
+    /// Returns a snapshot of the shared memory segment last populated by the ClockBound daemon,
+    /// and the path of the segment.
+    ///
+    /// # Errors
+    /// Returns a [`NowError`] if no consistent snapshot can be read.
+    fn snapshot(&mut self) -> Result<(&ClockErrorBoundV3, &Path), NowError> {
+        let snapshot = self
+            .clockbound_shm_reader
+            .snapshot()
+            .map_err(|error| NowError::from_shm(Segment::ClockBound, &self.path, error))?;
+        Ok((snapshot, &self.path))
     }
 }
 
 /// `VMClockSHM` handles access to the shared memory segment populated by the VMClock device.
 struct VMClockSHM {
-    vmclock_shm_path: String,
+    vmclock_shm_path: PathBuf,
     vmclock_shm_reader: Option<VMClockShmReader>,
 }
 
@@ -275,33 +271,31 @@ impl VMClockSHM {
     /// Create a new [`VMClockSHM`] and open the shared memory segment for reading, if needed.
     ///
     /// # Errors
-    /// Returns a [`ClockErrorBound`] with an appropriate `Errno`. If the content of the segment is
-    /// uninitialized, unparseable, or otherwise malformed.
+    /// Returns an [`OpenError`] if clock disruption support is enabled and the segment does not
+    /// exist, cannot be mapped, or is uninitialized, unparseable, or otherwise malformed.
     fn new(
         vmclock_shm_path: &str,
         clock_disruption_support_enabled: bool,
-    ) -> Result<VMClockSHM, Error> {
+    ) -> Result<VMClockSHM, OpenError> {
+        let path = Path::new(vmclock_shm_path);
+
         // Note that the support for clock disruption signal may be disabled on the ClockBound
         // daemon, in which case, no reader is created.
         let mut vmclock_shm_reader: Option<VMClockShmReader> = None;
         if clock_disruption_support_enabled {
             // Fail early if the provided shared memory path does not exist.
-            if !Path::new(vmclock_shm_path).exists() {
-                let detail = format!(
-                    "Path to VMClock device shared memory segment does not exist: {vmclock_shm_path}"
-                );
-                let error = Error {
-                    kind: ErrorKind::SegmentNotInitialized,
-                    detail,
-                    errno: Errno(0),
-                };
-                return Err(error);
+            if !path.exists() {
+                return Err(OpenError::not_found(Segment::VMClock, path));
             }
-            vmclock_shm_reader = Some(VMClockShmReader::new(vmclock_shm_path)?);
+
+            vmclock_shm_reader = Some(
+                VMClockShmReader::new(vmclock_shm_path)
+                    .map_err(|error| OpenError::from_shm(Segment::VMClock, path, error))?,
+            );
         }
 
         Ok(VMClockSHM {
-            vmclock_shm_path: String::from(vmclock_shm_path),
+            vmclock_shm_path: path.to_path_buf(),
             vmclock_shm_reader,
         })
     }
@@ -311,11 +305,13 @@ impl VMClockSHM {
     /// Note that None is returned if no SHM reader is present.
     ///
     /// # Errors
-    /// Returns a [`ShmError`] if the content of the segment is uninitialized, unparseable, or
+    /// Returns a [`NowError`] if the content of the segment is uninitialized, unparseable, or
     /// otherwise malformed.
-    fn disruption_marker(&mut self) -> Result<Option<u64>, ShmError> {
+    fn disruption_marker(&mut self) -> Result<Option<u64>, NowError> {
         if let Some(ref mut vmclock_shm_reader) = self.vmclock_shm_reader {
-            let snap = vmclock_shm_reader.snapshot()?;
+            let snap = vmclock_shm_reader.snapshot().map_err(|error| {
+                NowError::from_shm(Segment::VMClock, &self.vmclock_shm_path, error)
+            })?;
             return Ok(Some(snap.disruption_marker));
         }
 
@@ -328,74 +324,11 @@ impl VMClockSHM {
     /// Always false when the clock disruption support is not enabled.
     ///
     /// # Errors
-    /// Returns a [`ShmError`] if the VMClock shared memory segment cannot be read.
-    fn is_disrupted(&mut self, clockbound_disruption_marker: u64) -> Result<bool, ShmError> {
+    /// Returns a [`NowError`] if the VMClock shared memory segment cannot be read.
+    fn is_disrupted(&mut self, clockbound_disruption_marker: u64) -> Result<bool, NowError> {
         Ok(self
             .disruption_marker()?
             .is_some_and(|marker| marker != clockbound_disruption_marker))
-    }
-}
-
-/// Error returned by the [`Client`] APIs.
-#[derive(Debug)]
-pub struct Error {
-    pub kind: ErrorKind,
-    pub errno: Errno,
-    pub detail: String,
-}
-
-impl From<ShmError> for Error {
-    fn from(value: ShmError) -> Self {
-        let (kind, detail, errno) = match value {
-            ShmError::SyscallError(detail, errno) => (ErrorKind::Syscall, detail, errno),
-            ShmError::SegmentNotInitialized(detail) => {
-                (ErrorKind::SegmentNotInitialized, detail, Errno(0))
-            }
-            ShmError::SegmentMalformed(detail) => (ErrorKind::SegmentMalformed, detail, Errno(0)),
-            ShmError::SegmentVersionNotSupported(detail) => {
-                (ErrorKind::SegmentVersionNotSupported, detail, Errno(0))
-            }
-        };
-
-        Error {
-            kind,
-            errno,
-            detail,
-        }
-    }
-}
-
-/// The category of an [`Error`].
-#[derive(Hash, PartialEq, Eq, Clone, Debug)]
-pub enum ErrorKind {
-    // FIXME: the `detail` static CString is referenced on the Syscall variant. This is a temporary
-    // implementation until the FFI to C is changed to have the caller allocate memory for it.
-    Syscall,
-    SegmentNotInitialized,
-    SegmentMalformed,
-    SegmentVersionNotSupported,
-}
-
-/// Which shared memory segment a read failed on, and its error.
-///
-/// - The public [`Client`] functions return the [`Error`] it converts to.
-/// - `cbctl` reports each variant with its own message.
-#[derive(Debug)]
-pub(crate) enum SegmentError {
-    /// The ClockBound daemon's segment cannot be opened or read.
-    ClockBound(ShmError),
-    /// The VMClock device cannot be opened or read.
-    VMClock(Error),
-    /// The client's VMClock reader disagrees with the segment's disruption support flag.
-    DisruptionSupportMismatch(Error),
-}
-
-impl From<SegmentError> for Error {
-    fn from(error: SegmentError) -> Self {
-        match error {
-            SegmentError::ClockBound(error) => error.into(),
-            SegmentError::VMClock(error) | SegmentError::DisruptionSupportMismatch(error) => error,
-        }
     }
 }
 
@@ -406,6 +339,7 @@ mod test {
     use crate::shm::{ClockErrorBoundGeneric, ClockErrorBoundLayoutVersion};
     use crate::vmclock::shm::{VMClockClockStatus, VMClockShmBody};
     use crate::vmclock::shm_writer::{VMClockShmWrite, VMClockShmWriter};
+    use crate::{NowErrorKind, OpenErrorKind};
 
     use byteorder::{NativeEndian, WriteBytesExt};
     use nix::sys::time::TimeSpec;
@@ -619,13 +553,11 @@ mod test {
         let Err(error) = Client::new_with_path(clockbound_shm_path) else {
             panic!("Client::new_with_path succeeded without a segment");
         };
-        assert_eq!(error.kind, ErrorKind::SegmentNotInitialized);
-        assert_eq!(error.errno, Errno(0));
+        assert_eq!(error.kind(), OpenErrorKind::SegmentNotInitialized);
+        assert_eq!(error.errno(), None);
         assert_eq!(
-            error.detail,
-            format!(
-                "Path to clockbound daemon shared memory segment does not exist: {clockbound_shm_path}"
-            )
+            error.to_string(),
+            format!("ClockBound shm {clockbound_shm_path} not found")
         );
     }
 
@@ -656,7 +588,7 @@ mod test {
         let Err(err) = Client::new_with_paths(cb_path, vmclock_path) else {
             panic!("expected a V2 segment to be refused");
         };
-        assert_eq!(err.kind, ErrorKind::SegmentVersionNotSupported);
+        assert_eq!(err.kind(), OpenErrorKind::SegmentVersionNotSupported);
     }
 
     /// Assert that the shared memory segment can be open, read and and closed. Only a sanity test.
@@ -767,12 +699,10 @@ mod test {
         let Err(error) = Client::new_with_paths(clockbound_shm_path, vmclock_shm_path) else {
             panic!("Client::new_with_paths succeeded without the VMClock device");
         };
-        assert_eq!(error.kind, ErrorKind::SegmentNotInitialized);
+        assert_eq!(error.kind(), OpenErrorKind::SegmentNotInitialized);
         assert_eq!(
-            error.detail,
-            format!(
-                "Path to VMClock device shared memory segment does not exist: {vmclock_shm_path}"
-            )
+            error.to_string(),
+            format!("VMClock shm {vmclock_shm_path} not found")
         );
         remove_file_or_directory(clockbound_shm_path);
 
@@ -922,42 +852,6 @@ mod test {
         assert!(now_result.is_err());
     }
 
-    /// Test conversions from ShmError to Error.
-
-    #[test]
-    fn shmerror_clockbounderror_conversion_syscallerror() {
-        let errno = Errno(1);
-        let detail = String::from("test detail");
-        let shm_error = ShmError::SyscallError(detail.clone(), errno);
-        // Perform the conversion.
-        let clockbounderror = Error::from(shm_error);
-        assert_eq!(ErrorKind::Syscall, clockbounderror.kind);
-        assert_eq!(errno, clockbounderror.errno);
-        assert_eq!(detail, clockbounderror.detail);
-    }
-
-    #[test]
-    fn shmerror_clockbounderror_conversion_segmentnotinitialized() {
-        let detail = String::from("test detail");
-        let shm_error = ShmError::SegmentNotInitialized(detail.clone());
-        // Perform the conversion.
-        let clockbounderror = Error::from(shm_error);
-        assert_eq!(ErrorKind::SegmentNotInitialized, clockbounderror.kind);
-        assert_eq!(Errno(0), clockbounderror.errno);
-        assert_eq!(detail, clockbounderror.detail);
-    }
-
-    #[test]
-    fn shmerror_clockbounderror_conversion_segmentmalformed() {
-        let detail = String::from("test detail");
-        let shm_error = ShmError::SegmentMalformed(detail.clone());
-        // Perform the conversion.
-        let clockbounderror = Error::from(shm_error);
-        assert_eq!(ErrorKind::SegmentMalformed, clockbounderror.kind);
-        assert_eq!(Errno(0), clockbounderror.errno);
-        assert_eq!(detail, clockbounderror.detail);
-    }
-
     /// Build a layout V3 `ClockErrorBound` readable by the current `ShmReader`.
     fn ceb_v3(clock_disruption_support_enabled: bool, disruption_marker: u64) -> ClockErrorBound {
         ClockErrorBoundGeneric::builder()
@@ -1034,8 +928,8 @@ mod test {
         let err = client
             .now()
             .expect_err("expected a VMClock support mismatch error");
-        assert_eq!(err.kind, ErrorKind::SegmentNotInitialized);
-        assert_eq!(err.errno, Errno(0));
+        assert_eq!(err.kind(), NowErrorKind::SegmentNotSupported);
+        assert!(err.is_vmclock_support_mismatch());
     }
 
     /// A client built without VMClock support errors if the daemon later enables it, and the
@@ -1058,8 +952,8 @@ mod test {
         let err = client
             .now()
             .expect_err("expected a VMClock support mismatch error");
-        assert_eq!(err.kind, ErrorKind::SegmentNotInitialized);
-        assert_eq!(err.errno, Errno(0));
+        assert_eq!(err.kind(), NowErrorKind::SegmentNotSupported);
+        assert!(err.is_vmclock_support_mismatch());
     }
     // this doesn't actually do anything at runtime. Failures detected at build time.
     #[test]

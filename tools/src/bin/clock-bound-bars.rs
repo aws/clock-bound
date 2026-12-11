@@ -136,7 +136,7 @@ fn midpoint(earlier: Instant, later: Instant) -> Instant {
 /// and the four `Instant::now` reads happen between the readings. Everything else is left for
 /// afterwards.
 struct RawSample {
-    v3: Result<v3::TimeWindow, v3::Error>,
+    v3: Result<v3::TimeWindow, v3::NowError>,
     v2: Result<v2::ClockBoundNowResult, v2::ClockBoundError>,
     realtime: nix::Result<TimeSpec>,
     stamps: Stamps,

@@ -2,14 +2,16 @@
 use std::path::{Path, PathBuf};
 
 use super::Segment;
+use super::detail::Detail;
 
 /// A shared memory segment holds a version this client does not support.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{segment} shared memory segment at {} has an unsupported version: {detail}", .path.display())]
+#[error("{segment} shm {} version not supported", .path.display())]
 pub struct SegmentVersionNotSupported {
     segment: Segment,
     path: PathBuf,
-    detail: String,
+    #[source]
+    detail: Detail,
 }
 
 impl SegmentVersionNotSupported {
@@ -18,7 +20,7 @@ impl SegmentVersionNotSupported {
         SegmentVersionNotSupported {
             segment,
             path: path.to_path_buf(),
-            detail,
+            detail: Detail::new(detail),
         }
     }
 
@@ -34,12 +36,14 @@ impl SegmentVersionNotSupported {
 
     /// Details about the failure.
     pub fn detail(&self) -> &str {
-        &self.detail
+        self.detail.as_str()
     }
 }
 
 #[cfg(test)]
 mod test {
+    use std::error::Error as _;
+
     use super::*;
 
     #[test]
@@ -51,7 +55,11 @@ mod test {
         );
         assert_eq!(
             error.to_string(),
-            "ClockBound shared memory segment at /some/path has an unsupported version: layout version 2"
+            "ClockBound shm /some/path version not supported"
+        );
+        assert_eq!(
+            error.source().map(ToString::to_string).as_deref(),
+            Some("layout version 2")
         );
     }
 }

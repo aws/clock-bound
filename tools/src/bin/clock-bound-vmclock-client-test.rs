@@ -1,4 +1,4 @@
-use clock_bound::{Client, ClockStatus, Error, SHM_DEFAULT_PATH, VMCLOCK_DEFAULT_PATH};
+use clock_bound::{Client, ClockStatus, SHM_DEFAULT_PATH, VMCLOCK_DEFAULT_PATH};
 use std::process;
 use std::thread;
 use std::time::Duration;
@@ -36,8 +36,8 @@ fn main() {
     }
 }
 
-fn print_error(detail: &str, error: &Error) {
-    eprintln!("{detail} {error:?}");
+fn print_error(detail: &str, error: &dyn std::error::Error) {
+    eprintln!("{detail} {error}");
 }
 
 fn format_clock_status(clock_status: &ClockStatus) -> &str {
@@ -52,20 +52,18 @@ fn format_clock_status(clock_status: &ClockStatus) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clock_bound::ErrorKind;
-    use errno::Errno;
+    use clock_bound::OpenErrorKind;
 
     #[test]
     fn test_print_error() {
         let details = "Some details about the error";
-        let clock_bound_error_details = "ClockBound daemon not running";
-        let errno_number = 9999;
-
-        let clock_bound_error = Error {
-            kind: ErrorKind::SegmentNotInitialized,
-            errno: Errno(errno_number),
-            detail: clock_bound_error_details.to_string(),
-        };
+        let clock_bound_error = Client::new_with_paths("/does/not/exist", "/does/not/exist")
+            .err()
+            .expect("opening a missing segment should fail");
+        assert_eq!(
+            clock_bound_error.kind(),
+            OpenErrorKind::SegmentNotInitialized
+        );
 
         // Verify it runs and does not panic; reaching the end of the test is the assertion.
         print_error(details, &clock_bound_error);

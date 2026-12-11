@@ -1,12 +1,14 @@
 use std::fmt;
 use std::process::ExitCode;
 
+use errno::Errno;
+
 use crate::cbctl::render;
 use crate::cbctl::snapshot::{Snapshot, SnapshotError};
 use crate::daemon::logging::ClockStatusName;
 use crate::daemon::time::tsc::{Frequency, Period, Skew};
 use crate::daemon::time::{Duration, Instant};
-use crate::{ClockStatus, Error, SHM_DEFAULT_PATH, VMCLOCK_DEFAULT_PATH};
+use crate::{ClockStatus, OpenError, SHM_DEFAULT_PATH, VMCLOCK_DEFAULT_PATH};
 
 const EXIT_CODE_SUCCESS: u8 = 0;
 
@@ -172,25 +174,27 @@ fn describe_error(error: &SnapshotError) -> String {
     format!("cbctl status: {error}\n({}).\n{cause}", error.path())
 }
 
-/// Format the cause of a failure: its kind, detail, and errno.
-fn describe_cause(cause: &Error) -> String {
-    let errno = if cause.errno.0 == 0 {
-        String::new()
-    } else {
-        format!(" ({})", cause.errno)
+/// Format the cause of a failure: its kind, message, and errno.
+fn describe_cause(cause: &OpenError) -> String {
+    let errno = match cause.errno() {
+        Some(errno) if errno != 0 => format!(" ({})", Errno(errno)),
+        _ => String::new(),
     };
     format!("{}{errno}\n", render::describe_error(cause))
 }
 
 #[cfg(test)]
 mod test {
-    use errno::Errno;
     use indoc::indoc;
     use nix::sys::time::{TimeSpec, TimeValLike};
     use rstest::{fixture, rstest};
 
+    use std::path::Path;
+
     use super::*;
-    use crate::{ErrorKind, TimeWindow};
+    use crate::TimeWindow;
+    use crate::error::Segment;
+    use crate::shm::ShmError;
 
     const CLOCKBOUND_SHM_PATH: &str = "/var/run/clockbound/shm1";
 
@@ -379,54 +383,50 @@ mod test {
     #[case::vmclock_unreadable(
         SnapshotError::VMClockUnreadable {
             path: VMCLOCK_SHM_PATH.to_owned(),
-            cause: Error {
-                kind: ErrorKind::SegmentNotInitialized,
-                errno: Errno(0),
-                detail: String::from(
-                    "Path to VMClock device shared memory segment does not exist: /dev/vmclock0",
-                ),
-            },
+            cause: OpenError::not_found(Segment::VMClock, Path::new(VMCLOCK_SHM_PATH)),
         },
         "cbctl status: disruption support is on, but the VMClock device cannot be read\n\
-         (/dev/vmclock0).\nSegmentNotInitialized: Path to VMClock device shared memory \
-         segment does not exist: /dev/vmclock0\n"
+         (/dev/vmclock0).\nSegmentNotInitialized: VMClock shm /dev/vmclock0 not found\n"
     )]
     #[case::malformed(
         SnapshotError::ShmUnreadable {
             path: CLOCKBOUND_SHM_PATH.to_owned(),
-            cause: Error {
-                kind: ErrorKind::SegmentMalformed,
-                errno: Errno(0),
-                detail: String::from("bad magic"),
-            },
+            cause: OpenError::from_shm(
+                Segment::ClockBound,
+                Path::new(CLOCKBOUND_SHM_PATH),
+                ShmError::SegmentMalformed(String::from("bad magic")),
+            ),
         },
         "cbctl status: cannot read the ClockBound shared memory segment\n\
-         (/var/run/clockbound/shm1).\nSegmentMalformed: bad magic\n"
+         (/var/run/clockbound/shm1).\nSegmentMalformed: ClockBound shm \
+         /var/run/clockbound/shm1 malformed: bad magic\n"
     )]
     #[case::version_not_supported(
         SnapshotError::ShmUnreadable {
             path: CLOCKBOUND_SHM_PATH.to_owned(),
-            cause: Error {
-                kind: ErrorKind::SegmentVersionNotSupported,
-                errno: Errno(0),
-                detail: String::new(),
-            },
+            cause: OpenError::from_shm(
+                Segment::ClockBound,
+                Path::new(CLOCKBOUND_SHM_PATH),
+                ShmError::SegmentVersionNotSupported(String::from("version 2")),
+            ),
         },
         "cbctl status: cannot read the ClockBound shared memory segment\n\
-         (/var/run/clockbound/shm1).\nSegmentVersionNotSupported\n"
+         (/var/run/clockbound/shm1).\nSegmentVersionNotSupported: ClockBound shm \
+         /var/run/clockbound/shm1 version not supported: version 2\n"
     )]
     #[case::syscall_with_errno(
         SnapshotError::ShmUnreadable {
             path: CLOCKBOUND_SHM_PATH.to_owned(),
-            cause: Error {
-                kind: ErrorKind::Syscall,
-                errno: Errno(libc::EACCES),
-                detail: String::from("open failed"),
-            },
+            cause: OpenError::from_shm(
+                Segment::ClockBound,
+                Path::new(CLOCKBOUND_SHM_PATH),
+                ShmError::SyscallError(String::from("open failed"), Errno(libc::EACCES)),
+            ),
         },
         &format!(
             "cbctl status: cannot read the ClockBound shared memory segment\n\
-             (/var/run/clockbound/shm1).\nSyscall: open failed ({})\n",
+             (/var/run/clockbound/shm1).\nSyscall: ClockBound shm \
+             /var/run/clockbound/shm1 syscall failed: open failed ({})\n",
             Errno(libc::EACCES)
         )
     )]

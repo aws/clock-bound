@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::detail::Detail;
 use super::{Segment, SegmentContended};
 
 /// A shared memory segment does not exist, has not been initialized by its writer yet, or could
@@ -9,17 +10,18 @@ use super::{Segment, SegmentContended};
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SegmentNotInitialized {
     /// No segment exists at the path.
-    #[error("{segment} shared memory segment does not exist at {}", .path.display())]
+    #[error("{segment} shm {} not found", .path.display())]
     NotFound { segment: Segment, path: PathBuf },
     /// The path cannot be used to open a segment, e.g. it contains a NUL byte.
-    #[error("{segment} shared memory segment path is not valid: {}", .path.display())]
+    #[error("{segment} shm path invalid: {}", .path.display())]
     InvalidPath { segment: Segment, path: PathBuf },
     /// The segment exists but its writer has not initialized it yet.
-    #[error("{segment} shared memory segment at {} is not initialized: {detail}", .path.display())]
+    #[error("{segment} shm {} not initialized", .path.display())]
     NotInitialized {
         segment: Segment,
         path: PathBuf,
-        detail: String,
+        #[source]
+        detail: Detail,
     },
     /// The writer kept updating the segment, and no consistent snapshot could be read.
     #[error(transparent)]
@@ -32,6 +34,17 @@ impl SegmentNotInitialized {
         SegmentNotInitialized::NotFound {
             segment,
             path: path.to_path_buf(),
+        }
+    }
+
+    /// The segment the failure is about.
+    #[cfg(feature = "daemon")]
+    pub fn segment(&self) -> Segment {
+        match self {
+            SegmentNotInitialized::NotFound { segment, .. }
+            | SegmentNotInitialized::InvalidPath { segment, .. }
+            | SegmentNotInitialized::NotInitialized { segment, .. } => *segment,
+            SegmentNotInitialized::Contended(error) => error.segment(),
         }
     }
 
@@ -48,7 +61,7 @@ impl SegmentNotInitialized {
         SegmentNotInitialized::NotInitialized {
             segment,
             path: path.to_path_buf(),
-            detail,
+            detail: Detail::new(detail),
         }
     }
 }
@@ -65,11 +78,11 @@ mod test {
     fn display_names_segment_and_path() {
         assert_eq!(
             SegmentNotInitialized::not_found(Segment::VMClock, path()).to_string(),
-            "VMClock shared memory segment does not exist at /some/path"
+            "VMClock shm /some/path not found"
         );
         assert_eq!(
             SegmentNotInitialized::invalid_path(Segment::ClockBound, path()).to_string(),
-            "ClockBound shared memory segment path is not valid: /some/path"
+            "ClockBound shm path invalid: /some/path"
         );
         assert_eq!(
             SegmentNotInitialized::not_initialized(
@@ -78,7 +91,7 @@ mod test {
                 String::from("detail")
             )
             .to_string(),
-            "ClockBound shared memory segment at /some/path is not initialized: detail"
+            "ClockBound shm /some/path not initialized"
         );
     }
 
