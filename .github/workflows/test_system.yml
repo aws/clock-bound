@@ -10,7 +10,17 @@ on:
 jobs:
   build:
     name: build
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            fleet: ${{ vars.SYSTEM_TEST_X86_FLEET }}
+          - arch: aarch64
+            fleet: ${{ vars.SYSTEM_TEST_AARCH64_FLEET }}
+    # Build on the same fleet that runs the tests so the glibc version matches.
+    runs-on:
+      - codebuild-${{ matrix.fleet }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -26,32 +36,40 @@ jobs:
       - name: Upload test-system artifact
         uses: actions/upload-artifact@v4
         with:
-          name: test-system
+          name: test-system-${{ matrix.arch }}
           path: target/test-release/test-system
       - name: Upload clockbound artifact
         uses: actions/upload-artifact@v4
         with:
-          name: clockbound
+          name: clockbound-${{ matrix.arch }}
           path: target/release/clockbound
       - name: Upload cbctl artifact
         uses: actions/upload-artifact@v4
         with:
-          name: cbctl
+          name: cbctl-${{ matrix.arch }}
           path: target/release/cbctl
 
   configuration_tests:
     name: Configuration Tests
     needs: build
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Download test-system artifact
         uses: actions/download-artifact@v5
         with:
-          name: test-system
+          name: test-system-${{ matrix.arch }}
       - name: Download clockbound artifact
         uses: actions/download-artifact@v5
         with:
-          name: clockbound
+          name: clockbound-${{ matrix.arch }}
       - run: echo "Change permissions of artifacts."
       - run: chmod 755 test-system clockbound
       - run: echo "Run configuration test!"
@@ -60,38 +78,54 @@ jobs:
   cbctl_sources_tests:
     name: cbctl_sources_tests
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            fleet: ${{ vars.SYSTEM_TEST_X86_FLEET }}
+          - arch: aarch64
+            fleet: ${{ vars.SYSTEM_TEST_AARCH64_FLEET }}
     runs-on:
-      - codebuild-${{ vars.SYSTEM_TEST_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - codebuild-${{ matrix.fleet }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Download test-system artifact
         uses: actions/download-artifact@v5
         with:
-          name: test-system
+          name: test-system-${{ matrix.arch }}
       - name: Download clockbound artifact
         uses: actions/download-artifact@v5
         with:
-          name: clockbound
+          name: clockbound-${{ matrix.arch }}
       - run: chmod +x test-system clockbound
       - run: ./test-system cbctl-sources --help
 
   cbctl_waitsync_tests:
     name: cbctl_waitsync_tests
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            fleet: ${{ vars.SYSTEM_TEST_X86_FLEET }}
+          - arch: aarch64
+            fleet: ${{ vars.SYSTEM_TEST_AARCH64_FLEET }}
     runs-on:
-      - codebuild-${{ vars.SYSTEM_TEST_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - codebuild-${{ matrix.fleet }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Download test-system artifact
         uses: actions/download-artifact@v5
         with:
-          name: test-system
+          name: test-system-${{ matrix.arch }}
       - name: Download clockbound artifact
         uses: actions/download-artifact@v5
         with:
-          name: clockbound
+          name: clockbound-${{ matrix.arch }}
       - name: Download cbctl artifact
         uses: actions/download-artifact@v5
         with:
-          name: cbctl
+          name: cbctl-${{ matrix.arch }}
       - run: chmod +x test-system clockbound cbctl
       - name: Run cbctl waitsync test
         run: |
@@ -103,28 +137,36 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cbctl-waitsync-clockbound-log
+          name: cbctl-waitsync-clockbound-log-${{ matrix.arch }}
           path: clockbound.log
           if-no-files-found: ignore
 
   cbctl_status_tests:
     name: cbctl_status_tests
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            fleet: ${{ vars.SYSTEM_TEST_X86_FLEET }}
+          - arch: aarch64
+            fleet: ${{ vars.SYSTEM_TEST_AARCH64_FLEET }}
     runs-on:
-      - codebuild-${{ vars.SYSTEM_TEST_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - codebuild-${{ matrix.fleet }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Download test-system artifact
         uses: actions/download-artifact@v5
         with:
-          name: test-system
+          name: test-system-${{ matrix.arch }}
       - name: Download clockbound artifact
         uses: actions/download-artifact@v5
         with:
-          name: clockbound
+          name: clockbound-${{ matrix.arch }}
       - name: Download cbctl artifact
         uses: actions/download-artifact@v5
         with:
-          name: cbctl
+          name: cbctl-${{ matrix.arch }}
       - run: chmod +x test-system clockbound cbctl
       - name: Run cbctl status test
         run: |
@@ -136,24 +178,32 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cbctl-status-clockbound-log
+          name: cbctl-status-clockbound-log-${{ matrix.arch }}
           path: clockbound.log
           if-no-files-found: ignore
 
   system_clock_tests:
     name: system_clock_tests
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            fleet: ${{ vars.SYSTEM_TEST_X86_FLEET }}
+          - arch: aarch64
+            fleet: ${{ vars.SYSTEM_TEST_AARCH64_FLEET }}
     runs-on:
-      - codebuild-${{ vars.SYSTEM_TEST_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - codebuild-${{ matrix.fleet }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Download test-system artifact
         uses: actions/download-artifact@v5
         with:
-          name: test-system
+          name: test-system-${{ matrix.arch }}
       - name: Download clockbound artifact
         uses: actions/download-artifact@v5
         with:
-          name: clockbound
+          name: clockbound-${{ matrix.arch }}
       - name: Checkout example configurations
         uses: actions/checkout@v4
         with:
@@ -170,31 +220,39 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: system-clock-clockbound-log
+          name: system-clock-clockbound-log-${{ matrix.arch }}
           path: clockbound.log
           if-no-files-found: ignore
       - name: Upload daemon logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: system-clock-daemon-logs
+          name: system-clock-daemon-logs-${{ matrix.arch }}
           path: system-clock
           if-no-files-found: ignore
 
   client_v2_tests:
     name: client_v2_tests
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            fleet: ${{ vars.SYSTEM_TEST_X86_FLEET }}
+          - arch: aarch64
+            fleet: ${{ vars.SYSTEM_TEST_AARCH64_FLEET }}
     runs-on:
-      - codebuild-${{ vars.SYSTEM_TEST_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - codebuild-${{ matrix.fleet }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Download test-system artifact
         uses: actions/download-artifact@v5
         with:
-          name: test-system
+          name: test-system-${{ matrix.arch }}
       - name: Download clockbound artifact
         uses: actions/download-artifact@v5
         with:
-          name: clockbound
+          name: clockbound-${{ matrix.arch }}
       - name: Checkout example configurations
         uses: actions/checkout@v4
         with:
@@ -211,31 +269,39 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: v2-client-clockbound-log
+          name: v2-client-clockbound-log-${{ matrix.arch }}
           path: clockbound.log
           if-no-files-found: ignore
       - name: Upload daemon logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: v2-client-daemon-logs
+          name: v2-client-daemon-logs-${{ matrix.arch }}
           path: /var/log/clockbound
           if-no-files-found: ignore
 
   client_v3_tests:
     name: client_v3_tests
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            fleet: ${{ vars.SYSTEM_TEST_X86_FLEET }}
+          - arch: aarch64
+            fleet: ${{ vars.SYSTEM_TEST_AARCH64_FLEET }}
     runs-on:
-      - codebuild-${{ vars.SYSTEM_TEST_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - codebuild-${{ matrix.fleet }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Download test-system artifact
         uses: actions/download-artifact@v5
         with:
-          name: test-system
+          name: test-system-${{ matrix.arch }}
       - name: Download clockbound artifact
         uses: actions/download-artifact@v5
         with:
-          name: clockbound
+          name: clockbound-${{ matrix.arch }}
       - name: Checkout example configurations
         uses: actions/checkout@v4
         with:
@@ -252,52 +318,68 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: v3-client-clockbound-log
+          name: v3-client-clockbound-log-${{ matrix.arch }}
           path: clockbound.log
           if-no-files-found: ignore
       - name: Upload daemon logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: v3-client-daemon-logs
+          name: v3-client-daemon-logs-${{ matrix.arch }}
           path: /var/log/clockbound
           if-no-files-found: ignore
 
   log_schema_tests:
     name: log_schema_tests
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            fleet: ${{ vars.SYSTEM_TEST_X86_FLEET }}
+          - arch: aarch64
+            fleet: ${{ vars.SYSTEM_TEST_AARCH64_FLEET }}
     runs-on:
-      - codebuild-${{ vars.SYSTEM_TEST_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - codebuild-${{ matrix.fleet }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Download test-system artifact
         uses: actions/download-artifact@v5
         with:
-          name: test-system
+          name: test-system-${{ matrix.arch }}
       - name: Download clockbound artifact
         uses: actions/download-artifact@v5
         with:
-          name: clockbound
+          name: clockbound-${{ matrix.arch }}
       - run: chmod +x test-system clockbound
       - run: ./test-system log-schema --help
 
   runtime_demo_tests:
     name: runtime_demo_tests
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            fleet: ${{ vars.SYSTEM_TEST_X86_FLEET }}
+          - arch: aarch64
+            fleet: ${{ vars.SYSTEM_TEST_AARCH64_FLEET }}
     runs-on:
-      - codebuild-${{ vars.SYSTEM_TEST_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - codebuild-${{ matrix.fleet }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Download test-system artifact
         uses: actions/download-artifact@v5
         with:
-          name: test-system
+          name: test-system-${{ matrix.arch }}
       - name: Download clockbound artifact
         uses: actions/download-artifact@v5
         with:
-          name: clockbound
+          name: clockbound-${{ matrix.arch }}
       - name: Download cbctl artifact
         uses: actions/download-artifact@v5
         with:
-          name: cbctl
+          name: cbctl-${{ matrix.arch }}
       - run: chmod +x test-system clockbound cbctl
       # Stops chronyd, runs clockbound, runs `cbctl status`, then starts chronyd again.
       # Needs root to control systemd and to signal the daemon.
@@ -311,6 +393,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: runtime-demo-clockbound-log
+          name: runtime-demo-clockbound-log-${{ matrix.arch }}
           path: clockbound.log
           if-no-files-found: ignore
