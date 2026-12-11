@@ -23,6 +23,7 @@ libc = { version = "0.2", default-features = false, features = [
   "extra_traits",
 ] }
 nix = { version = "0.26", features = ["feature", "time"] }
+ratatui = "0.29"
 serde = "1.0"
 serde_json = "1.0.145"
 thiserror = "2.0"

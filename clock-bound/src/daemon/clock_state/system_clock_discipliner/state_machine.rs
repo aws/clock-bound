@@ -105,7 +105,9 @@ impl Initializing {
         clock_params: &ClockParameters,
     ) -> (Running, ClockCorrection) {
         let clockbound = ClockBound::new(clock_params.clone(), ReadTscImpl);
-        let offset = clockbound.get_offset_and_rtt(&RealTime).offset();
+        let offset_and_rtt = clockbound.get_offset_and_rtt(&RealTime);
+        let offset = offset_and_rtt.offset();
+        let rtt = offset_and_rtt.rtt();
         let threshold = Timex::MAX_PHASE_OFFSET;
         let correction = if offset.abs() > threshold {
             ntp_adjtime
@@ -114,6 +116,7 @@ impl Initializing {
             info!("Clock stepped by {} nanoseconds.", offset.as_nanos());
             ClockCorrection::Step {
                 step_ns: offset.as_nanos(),
+                rtt,
             }
         } else {
             ntp_adjtime
@@ -122,6 +125,7 @@ impl Initializing {
             info!("Clock smooth-slewed by {} nanoseconds.", offset.as_nanos());
             ClockCorrection::Smooth {
                 correction_ns: offset.as_nanos(),
+                rtt,
             }
         };
         debug!("Initializing now transitioning to Running.");
@@ -152,7 +156,9 @@ impl Running {
         clock_params: &ClockParameters,
     ) -> ClockCorrection {
         let clockbound = ClockBound::new(clock_params.clone(), ReadTscImpl);
-        let offset = clockbound.get_offset_and_rtt(&RealTime).offset();
+        let offset_and_rtt = clockbound.get_offset_and_rtt(&RealTime);
+        let offset = offset_and_rtt.offset();
+        let rtt = offset_and_rtt.rtt();
         let result = ntp_adjtime
             .apply_phase_correction_smooth(offset, clock_params.clock_error_bound)
             .expect("failed to smooth-apply phase correction");
@@ -162,6 +168,7 @@ impl Running {
         );
         ClockCorrection::Smooth {
             correction_ns: offset.as_nanos(),
+            rtt,
         }
     }
 }

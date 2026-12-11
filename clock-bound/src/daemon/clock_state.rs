@@ -276,12 +276,12 @@ impl ClockState {
 
         if let Some(sp) = &self.sync_parameters {
             let parameters = &sp.clock_parameters;
-            match self
+            let clock_correction = self
                 .system_clock_discipliner
-                .handle_clock_parameters(parameters)
-            {
-                ClockCorrection::Step { step_ns } => log_system_clock_step(step_ns),
-                ClockCorrection::Smooth { correction_ns } => {
+                .handle_clock_parameters(parameters);
+            match clock_correction {
+                ClockCorrection::Step { step_ns, .. } => log_system_clock_step(step_ns),
+                ClockCorrection::Smooth { correction_ns, .. } => {
                     self.adjust_data.record(correction_ns);
                 }
             }
@@ -309,7 +309,7 @@ impl ClockState {
                 clock_status_v2 = ClockStatus::Unknown;
             }
             self.shm0
-                .handle_clock_parameters(parameters, clock_status_v2);
+                .handle_clock_parameters(parameters, clock_status_v2, clock_correction);
         }
     }
 

@@ -8,7 +8,10 @@ mod state_machine;
 pub use ntp_adjtime::KAPIClockAdjuster;
 pub use ntp_adjtime::{NtpAdjTimeError, NtpAdjTimeExt};
 
-use crate::{daemon::clock_parameters::ClockParameters, shm::ClockStatus};
+use crate::{
+    daemon::{clock_parameters::ClockParameters, time::Duration},
+    shm::ClockStatus,
+};
 use state_machine::State;
 
 #[cfg(test)]
@@ -89,8 +92,10 @@ impl SystemClockDiscipliner {
 /// Method and magnitude of a `CLOCK_REALTIME` correction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClockCorrection {
-    Step { step_ns: i64 },
-    Smooth { correction_ns: i64 },
+    /// `CLOCK_REALTIME` was stepped by `step_ns`. `rtt` is the round-trip-time of the offset measurement.
+    Step { step_ns: i64, rtt: Duration },
+    /// `CLOCK_REALTIME` is being slewed by `correction_ns`. `rtt` is the round-trip-time of the offset measurement.
+    Smooth { correction_ns: i64, rtt: Duration },
 }
 
 #[cfg(test)]
