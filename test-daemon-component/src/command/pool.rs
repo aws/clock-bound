@@ -170,8 +170,8 @@ enum PoolKind {
 fn setup(kind: PoolKind, domain: &str) -> TestHarness {
     let selected_clock = Arc::new(SelectedClockSource::default());
     let daemon_info = DaemonInfo {
-        major_version: 2,
-        minor_version: 200,
+        major_version: 3,
+        minor_version: 0,
         startup_id: rng().next_u64(),
     };
 
@@ -657,8 +657,8 @@ async fn test_ipv6_source_sends_events(domain: &str) {
 
     let selected_clock = Arc::new(SelectedClockSource::default());
     let daemon_info = DaemonInfo {
-        major_version: 2,
-        minor_version: 200,
+        major_version: 3,
+        minor_version: 0,
         startup_id: rng().next_u64(),
     };
 

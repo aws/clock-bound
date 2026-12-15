@@ -128,8 +128,8 @@ impl Daemon {
         cancellation_token: CancellationToken,
     ) -> Self {
         let daemon_info = DaemonInfo {
-            major_version: 2,
-            minor_version: 200,
+            major_version: 3,
+            minor_version: 0,
             startup_id: rng().next_u64(),
         };
 
