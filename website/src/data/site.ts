@@ -17,7 +17,7 @@ export const stats = githubStats as {
 
 export const siteConfig = {
   name: 'ClockBound',
-  version: '3.0.0-rc.0',
+  version: '3.0.0',
 
   // Real, known-good URLs
   githubUrl: 'https://github.com/aws/clock-bound',

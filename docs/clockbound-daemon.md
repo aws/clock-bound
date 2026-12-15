@@ -24,7 +24,7 @@ sudo systemctl start clockbound
 binaries are installed.
 
 ```sh
-cargo install clock-bound --version "3.0.0-rc.0" --features daemon
+cargo install clock-bound --version "3.0.0" --features daemon
 ```
 
 From there you can run `clockbound` as a privileged user by calling

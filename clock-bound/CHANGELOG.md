@@ -5,6 +5,66 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0] - 2026-12-15
+
+ClockBound 3.0 is a rewrite of the daemon and a new client API. The daemon no longer needs `chronyd`. It synchronizes
+the system clock itself and publishes the clock error bound through a new shared memory layout. See the
+[protocol](https://github.com/aws/clock-bound/blob/main/docs/protocol.md) and the website
+(https://aws.github.io/clock-bound/) for details.
+
+### Upgrading from 2.x
+- `chronyd` is no longer required, and the daemon no longer talks to it. The daemon disciplines the system clock
+  itself, so do not run another process that adjusts the clock.
+- The `--log-dir` and `--disable-clock-disruption-support` options are gone. Logging and other settings now come from
+  an optional TOML file passed with `-c`/`--configuration`.
+- If the client and daemon must be upgraded separately, deploy the ClockBound 3.x daemon first, then upgrade the Client.
+  The daemon writes two shared memory segments. `/var/run/clockbound/shm0` keeps the 2.x layout, so 2.x clients keep
+  working. `/var/run/clockbound/shm1` is the new 3.x layout.
+- 2.x client support is deprecated and will be removed in a future release. Migrate to the 3.x Rust or C (FFI)
+  clients. The 3.x clients read only `shm1` and refuse a 2.x segment with `SegmentVersionNotSupported`.
+- Rust client: `TimeWindow` fields are private, so use the getters. The old `Error` and `ErrorKind` types are replaced
+  by `OpenError` and `NowError`, which are `#[non_exhaustive]`. `ClockBoundNowResult` is provided to ease migration
+  from the 2.x client.
+- C client: the FFI interface is simplified and error handling is improved. `CLOCKBOUND_ERR_CAUSALITY_BREACH` is
+  kept in the header but deprecated, and nothing returns it.
+- To help with the breaking changes from 2.x, use the types defined in the `clock_bound::client` module to build
+  with your existing code. You only need to replace `clock_bound_client` with `clock_bound::client`.
+
+### Added
+- The `clockbound` daemon discovers and synchronizes from NTP servers and a PHC device when one is present.
+- The daemon keeps the operating system clock synchronized and fills the shared memory segments with clock parameters.
+- Configuration file support (`-c`/`--configuration`), `--check-configuration`, `-v`/`--verbose` and `--version`.
+  See https://aws.github.io/clock-bound/docs/daemon/configuration for more information.
+- Log streams written to the configured log directory, reopened on `SIGHUP` for rotation:
+  - `sync.log`: a human-readable synchronization history, snapshotted every minute.
+  - `ffevents.log`: raw sync data for expert replay analysis.
+  - `sources.log`: a snapshot every 60 seconds of each time source.
+  - More information on logs can be found here: https://aws.github.io/clock-bound/docs/daemon/logging
+- The `cbctl` command-line utility:
+  - `cbctl status`: clock status, current time and error bound, details of the last sync, and whether disruption
+    support is on.
+  - `cbctl sources`: the state of the daemon's time sources.
+  - `cbctl waitsync`: blocks until the clock is synchronized. `--system-clock` waits until `CLOCK_REALTIME` is within
+    the error bound (or 1 ms, whichever is smaller) of the daemon's time. It waits indefinitely by default, and
+    `--timeout-seconds` sets a limit.
+  - More information on `cbctl` can be found here: https://aws.github.io/clock-bound/docs/daemon/cbctl
+- The ClockBound website: https://aws.github.io/clock-bound/
+- The ClockBound client is now `Send` and `Sync`.
+
+### Changed
+- new crate, the client and daemon is now found in the `clock-bound` crate: https://crates.io/crates/clock-bound
+- The clock synchronization algorithm is new. It uses a feed-forward clock synchronization algorithm to allow
+  robust filtering while keeping a stable history of reference clock samples.
+- The ClockBound client no longer has a dependency on the system clock.
+
+### Deprecated
+- ClockBound 2.x client support. (client code found in the `clock-bound-client` crate or the `clock-bound::client` module)
+
+### Removed
+- The `chronyd` dependency.
+- The `--log-dir` and `--disable-clock-disruption-support` options.
+- the legacy crates are now deprecated: `clock-bound-d`, `clock-bound-client`, `clock-bound-shm`, `clock-bound-vmclock`
+
 ## [3.0.0-rc.0] - 2026-11-02
 
 ### Added
