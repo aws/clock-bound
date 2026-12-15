@@ -151,7 +151,7 @@ impl SystemClockCheck {
         };
         let description = format!(
             "daemon status: {:?}, tolerance: {}ns, {bounds}",
-            self.window.clock_status,
+            self.window.clock_status(),
             self.tolerance_ns()
         );
         if self.is_ready() {
@@ -163,7 +163,7 @@ impl SystemClockCheck {
 
     /// Whether the clock is synchronized and the system clock is within the tolerance window.
     fn is_ready(&self) -> bool {
-        self.window.clock_status == ClockStatus::Synchronized && self.bounds() == Bounds::Within
+        self.window.clock_status() == ClockStatus::Synchronized && self.bounds() == Bounds::Within
     }
 
     /// Where the system clock falls relative to the tolerance window, regardless of the clock
@@ -171,8 +171,8 @@ impl SystemClockCheck {
     fn bounds(&self) -> Bounds {
         let tolerance_window = self.tolerance_window();
         let system_clock = self.system_clock.num_nanoseconds();
-        let earliest = tolerance_window.earliest.num_nanoseconds();
-        let latest = tolerance_window.latest.num_nanoseconds();
+        let earliest = tolerance_window.earliest().num_nanoseconds();
+        let latest = tolerance_window.latest().num_nanoseconds();
         if system_clock < earliest {
             return Bounds::Behind {
                 offsides: earliest.abs_diff(system_clock),
@@ -191,11 +191,11 @@ impl SystemClockCheck {
     /// returned unchanged.
     fn tolerance_window(&self) -> TimeWindow {
         let widen = TimeSpec::nanoseconds(self.tolerance_ns() - self.ceb_ns());
-        TimeWindow {
-            earliest: self.window.earliest - widen,
-            latest: self.window.latest + widen,
-            clock_status: self.window.clock_status,
-        }
+        TimeWindow::new(
+            self.window.earliest() - widen,
+            self.window.latest() + widen,
+            self.window.clock_status(),
+        )
     }
 
     /// Half the width of the tolerance window, in nanoseconds: the larger of
@@ -214,7 +214,7 @@ impl SystemClockCheck {
     /// Clock error bound of the window, in nanoseconds: `(latest - earliest) / 2`, truncated
     /// toward zero.
     fn ceb_ns(&self) -> i64 {
-        (self.window.latest.num_nanoseconds() - self.window.earliest.num_nanoseconds()) / 2
+        (self.window.latest().num_nanoseconds() - self.window.earliest().num_nanoseconds()) / 2
     }
 }
 
@@ -319,7 +319,7 @@ impl ShmObserver {
                 .map_err(|errno| format!("clock_gettime(CLOCK_REALTIME): {errno}"))?;
             SystemClockCheck::new(snapshot.now, system_clock).observation()
         } else {
-            Observation::from_clock_status(snapshot.now.clock_status)
+            Observation::from_clock_status(snapshot.now.clock_status())
         };
         Ok(self.require_daemon_update(observation, snapshot.as_of))
     }
@@ -408,11 +408,7 @@ mod test {
     fn centered_window(ceb_ns: u64, clock_status: ClockStatus) -> TimeWindow {
         let mid = TimeSpec::new(1000, 0);
         let ceb = TimeSpec::from_duration(Duration::from_nanos(ceb_ns));
-        TimeWindow {
-            earliest: mid - ceb,
-            latest: mid + ceb,
-            clock_status,
-        }
+        TimeWindow::new(mid - ceb, mid + ceb, clock_status)
     }
 
     /// A system clock reading offset from the window midpoint (1000 s) by `offset_ns`.
@@ -467,11 +463,11 @@ mod test {
         );
         assert_eq!(
             check.tolerance_window(),
-            TimeWindow {
-                earliest: TimeSpec::new(999, 999_000_000),
-                latest: TimeSpec::new(1000, 1_000_000),
-                clock_status: ClockStatus::Synchronized,
-            }
+            TimeWindow::new(
+                TimeSpec::new(999, 999_000_000),
+                TimeSpec::new(1000, 1_000_000),
+                ClockStatus::Synchronized,
+            )
         );
         assert!(check.is_ready());
         assert_eq!(
@@ -511,11 +507,11 @@ mod test {
     #[test]
     fn system_clock_check_odd_width_window() {
         // earliest = 1000 s, latest = 1000 s + 4_000_001 ns: wider than 2 ms, so not widened.
-        let window = TimeWindow {
-            earliest: TimeSpec::new(1000, 0),
-            latest: TimeSpec::new(1000, 4_000_001),
-            clock_status: ClockStatus::Synchronized,
-        };
+        let window = TimeWindow::new(
+            TimeSpec::new(1000, 0),
+            TimeSpec::new(1000, 4_000_001),
+            ClockStatus::Synchronized,
+        );
         let at_latest = SystemClockCheck::new(window.clone(), TimeSpec::new(1000, 4_000_001));
         assert_eq!(at_latest.bounds(), Bounds::Within);
         let at_earliest = SystemClockCheck::new(window.clone(), TimeSpec::new(1000, 0));

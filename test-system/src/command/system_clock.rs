@@ -383,10 +383,10 @@ async fn wait_for_synchronized(time_limit: Duration, interval: Duration) -> Resu
     loop {
         let reason = match Client::new() {
             Ok(mut client) => match client.now() {
-                Ok(window) if window.clock_status == ClockStatus::Synchronized => {
+                Ok(window) if window.clock_status() == ClockStatus::Synchronized => {
                     return Ok(client);
                 }
-                Ok(window) => format!("the client reported {:?}", window.clock_status),
+                Ok(window) => format!("the client reported {:?}", window.clock_status()),
                 Err(error) => format!("a client read failed: {error:?}"),
             },
             Err(error)
@@ -426,11 +426,12 @@ struct RealTimeAgainstErrorBound {
 }
 
 impl RealTimeAgainstErrorBound {
-    /// From a client read, a `CLOCK_REALTIME` read, and another client read.
-    fn from_reads(before: &TimeWindow, realtime: TimeSpec, after: &TimeWindow) -> Self {
+    /// From the `earliest` of a client read, a `CLOCK_REALTIME` read, and the `latest` of another
+    /// client read taken after it.
+    fn from_reads(earliest: TimeSpec, realtime: TimeSpec, latest: TimeSpec) -> Self {
         Self {
-            earliest_ns: before.earliest.num_nanoseconds(),
-            latest_ns: after.latest.num_nanoseconds(),
+            earliest_ns: earliest.num_nanoseconds(),
+            latest_ns: latest.num_nanoseconds(),
             realtime_ns: realtime.num_nanoseconds(),
         }
     }
@@ -462,7 +463,8 @@ async fn wait_for_realtime_inside_error_bound(
         let realtime =
             clock_gettime(ClockId::CLOCK_REALTIME).context("failed to read CLOCK_REALTIME")?;
         let after = synchronized_now(client)?;
-        let check = RealTimeAgainstErrorBound::from_reads(&before, realtime, &after);
+        let check =
+            RealTimeAgainstErrorBound::from_reads(before.earliest(), realtime, after.latest());
         info!(
             elapsed = ?start.elapsed(),
             realtime_offset_from_midpoint_ns = check.realtime_offset_from_midpoint_ns(),
@@ -487,10 +489,10 @@ fn synchronized_now(client: &mut Client) -> Result<TimeWindow> {
     let window = client
         .now()
         .map_err(|error| anyhow!("a client read failed: {error:?}"))?;
-    if window.clock_status != ClockStatus::Synchronized {
+    if window.clock_status() != ClockStatus::Synchronized {
         bail!(
             "the client reported {:?}, expected Synchronized",
-            window.clock_status
+            window.clock_status()
         );
     }
     Ok(window)
@@ -649,24 +651,14 @@ mod tests {
 
     use super::*;
 
-    fn synchronized_window(earliest_ns: i64, latest_ns: i64) -> TimeWindow {
-        TimeWindow {
-            earliest: TimeSpec::nanoseconds(earliest_ns),
-            latest: TimeSpec::nanoseconds(latest_ns),
-            clock_status: ClockStatus::Synchronized,
-        }
-    }
-
     #[test]
     fn a_check_brackets_realtime_between_the_two_reads() {
         // The bound runs from the first window's earliest to the second window's latest.
-        let before = synchronized_window(100, 300);
-        let after = synchronized_window(110, 310);
         let check = |realtime_ns| {
             RealTimeAgainstErrorBound::from_reads(
-                &before,
+                TimeSpec::nanoseconds(100),
                 TimeSpec::nanoseconds(realtime_ns),
-                &after,
+                TimeSpec::nanoseconds(310),
             )
         };
         let inside = check(250);
@@ -690,12 +682,11 @@ mod tests {
     #[test]
     fn a_check_needs_realtime_within_the_max_offset_of_a_wider_bound_midpoint() {
         // A bound of +-5 ms around 0, wider than the max offset from its midpoint.
-        let window = synchronized_window(-5_000_000, 5_000_000);
         let passes = |realtime_ns| {
             RealTimeAgainstErrorBound::from_reads(
-                &window,
+                TimeSpec::nanoseconds(-5_000_000),
                 TimeSpec::nanoseconds(realtime_ns),
-                &window,
+                TimeSpec::nanoseconds(5_000_000),
             )
             .passes()
         };

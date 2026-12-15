@@ -9,8 +9,9 @@
 // client returns as is.
 use clock_bound::client::{
     ClockBoundClient as Client, ClockBoundError as Error, ClockBoundErrorKind as ErrorKind,
+    ClockBoundNowResult,
 };
-use clock_bound::{ClockStatus, SHM_DEFAULT_PATH, TimeWindow, VMCLOCK_DEFAULT_PATH};
+use clock_bound::{ClockStatus, SHM_DEFAULT_PATH, VMCLOCK_DEFAULT_PATH};
 use core::ptr;
 use errno::Errno;
 use std::ffi::{CStr, CString, c_char, c_int};
@@ -111,7 +112,7 @@ pub struct clockbound_ctx {
 
 impl clockbound_ctx {
     /// Obtain error-bounded timestamps and the `ClockStatus`.
-    fn now(&mut self) -> Result<TimeWindow, Error> {
+    fn now(&mut self) -> Result<ClockBoundNowResult, Error> {
         self.clockbound_client.now()
     }
 }
@@ -148,9 +149,9 @@ pub struct clockbound_now_result {
     clock_status: clockbound_clock_status,
 }
 
-impl From<TimeWindow> for clockbound_now_result {
-    fn from(value: TimeWindow) -> Self {
-        let TimeWindow {
+impl From<ClockBoundNowResult> for clockbound_now_result {
+    fn from(value: ClockBoundNowResult) -> Self {
+        let ClockBoundNowResult {
             earliest,
             latest,
             clock_status,

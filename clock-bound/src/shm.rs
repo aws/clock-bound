@@ -641,11 +641,7 @@ impl ClockErrorBoundV3 {
             }
         };
 
-        Ok(TimeWindow {
-            earliest,
-            latest,
-            clock_status,
-        })
+        Ok(TimeWindow::new(earliest, latest, clock_status))
     }
 
     /// Compute `now()`, and also return the counter value it was computed at.
@@ -805,11 +801,11 @@ mod t_lib {
         let result = ceb.compute_bound_at_tsc(now_tsc).expect("Should succeed");
 
         // Expected time: as_of + 2 seconds = 3 seconds
-        assert_eq!(result.earliest.tv_sec(), 3); // approximately
-        assert_eq!(result.latest.tv_sec(), 3); // approximately
+        assert_eq!(result.earliest().tv_sec(), 3); // approximately
+        assert_eq!(result.latest().tv_sec(), 3); // approximately
 
         // Status should still be Synchronized (within grace period)
-        assert_eq!(result.clock_status, ClockStatus::Synchronized);
+        assert_eq!(result.clock_status(), ClockStatus::Synchronized);
     }
 
     /// Assert that `as_of_counter()` returns the counter value a V3 layout was built with.
@@ -882,11 +878,11 @@ mod t_lib {
             .compute_bound_at_tsc(2_000_000_000)
             .expect("Should succeed");
         assert_eq!(
-            result.earliest,
+            result.earliest(),
             TimeSpec::new(3, 0) - TimeSpec::nanoseconds(16_000)
         );
         assert_eq!(
-            result.latest,
+            result.latest(),
             TimeSpec::new(3, 0) + TimeSpec::nanoseconds(16_000)
         );
     }
@@ -922,7 +918,8 @@ mod t_lib {
             .compute_bound_at_tsc(seconds_after_sync * 1_000_000_000)
             .expect("Should succeed");
         assert_eq!(
-            time_window.clock_status, expected,
+            time_window.clock_status(),
+            expected,
             "published {published:?}, {seconds_after_sync} s after the sync"
         );
     }

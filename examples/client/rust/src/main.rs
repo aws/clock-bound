@@ -26,11 +26,11 @@ fn main() {
 
     println!(
         "When clockbound_now was called true time was somewhere within {}.{:0>9} and {}.{:0>9} seconds since Jan 1 1970. The clock status is {}.",
-        now_result_first.earliest.tv_sec(),
-        now_result_first.earliest.tv_nsec(),
-        now_result_first.latest.tv_sec(),
-        now_result_first.latest.tv_nsec(),
-        format_clock_status(&now_result_first.clock_status)
+        now_result_first.earliest().tv_sec(),
+        now_result_first.earliest().tv_nsec(),
+        now_result_first.latest().tv_sec(),
+        now_result_first.latest().tv_nsec(),
+        format_clock_status(&now_result_first.clock_status())
     );
 
     // Very naive performance benchmark.
@@ -47,7 +47,7 @@ fn main() {
     }
 
     let duration_seconds =
-        calculate_duration_seconds(&now_result_first.earliest, &now_result_last.earliest);
+        calculate_duration_seconds(&now_result_first.earliest(), &now_result_last.earliest());
 
     println!(
         "It took {duration_seconds} seconds to call clock bound {call_count} times ({} tps)",

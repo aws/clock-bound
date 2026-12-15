@@ -109,7 +109,7 @@ use clock_bound::Client;
 
 let mut client = Client::new()?;
 let result = client.now()?;
-println!("Time range: {:?} to {:?}", result.earliest, result.latest);
+println!("Time range: {:?} to {:?}", result.earliest(), result.latest());
 ```
 
 For more information on the rust client, check out [ClockBound Client Rust](./docs/rust-client.md) - A Rust client crate

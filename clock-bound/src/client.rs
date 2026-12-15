@@ -7,13 +7,38 @@
 //! [`ClockBoundError`] struct, rather than the [`OpenError`] and [`NowError`] types.
 
 use errno::Errno;
+use nix::sys::time::TimeSpec;
 
+use crate::TimeWindow;
 use crate::{Client, NowError, NowErrorKind, OpenError, OpenErrorKind};
 
 pub use crate::ClockStatus;
 pub use crate::SHM_DEFAULT_PATH as CLOCKBOUND_SHM_DEFAULT_PATH;
-pub use crate::TimeWindow as ClockBoundNowResult;
 pub use crate::VMCLOCK_DEFAULT_PATH as VMCLOCK_SHM_DEFAULT_PATH;
+
+/// The result of [`ClockBoundClient::now`], in its ClockBound 2.x shape.
+///
+/// The same information as a [`TimeWindow`], with public fields. Convert a [`TimeWindow`] with
+/// [`From`] or `.into()`. New code should use [`TimeWindow`] and its getters.
+#[derive(PartialEq, Eq, Clone, Debug)]
+pub struct ClockBoundNowResult {
+    /// The earliest time that true time can be.
+    pub earliest: TimeSpec,
+    /// The latest time that true time can be.
+    pub latest: TimeSpec,
+    /// The status of the clock, which says whether the window can be trusted.
+    pub clock_status: ClockStatus,
+}
+
+impl From<TimeWindow> for ClockBoundNowResult {
+    fn from(window: TimeWindow) -> Self {
+        ClockBoundNowResult {
+            earliest: window.earliest(),
+            latest: window.latest(),
+            clock_status: window.clock_status(),
+        }
+    }
+}
 
 /// The ClockBound 2.X client.
 ///
@@ -63,7 +88,7 @@ impl ClockBoundClient {
     /// # Errors
     /// Returns [`ClockBoundError`] if the shared memory segments cannot be read.
     pub fn now(&mut self) -> Result<ClockBoundNowResult, ClockBoundError> {
-        Ok(self.0.now()?)
+        Ok(self.0.now()?.into())
     }
 }
 

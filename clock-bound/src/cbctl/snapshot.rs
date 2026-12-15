@@ -344,7 +344,7 @@ mod test {
             .expect("create the client")
             .now()
             .expect("read the client's now()")
-            .clock_status
+            .clock_status()
     }
 
     #[rstest]
@@ -438,9 +438,12 @@ mod test {
             "now_counter {} outside the counter reads around the call [{before}, {after}]",
             snapshot.now_counter
         );
-        assert_eq!(snapshot.now.clock_status, ClockStatus::Synchronized);
-        assert_eq!(snapshot.now.earliest, AS_OF - TimeSpec::nanoseconds(31_500));
-        assert_eq!(snapshot.now.latest, AS_OF + TimeSpec::nanoseconds(31_500));
+        assert_eq!(snapshot.now.clock_status(), ClockStatus::Synchronized);
+        assert_eq!(
+            snapshot.now.earliest(),
+            AS_OF - TimeSpec::nanoseconds(31_500)
+        );
+        assert_eq!(snapshot.now.latest(), AS_OF + TimeSpec::nanoseconds(31_500));
         assert_eq!(snapshot.as_of, AS_OF);
         assert_eq!(snapshot.as_of_counter, u64::MAX);
         assert_eq!(snapshot.void_after, AS_OF + TimeSpec::new(1000, 0));
@@ -477,7 +480,8 @@ mod test {
 
         let snapshot = Snapshot::read(&paths.shm1, &paths.vmclock).expect("read the segment");
         assert_eq!(
-            snapshot.now.clock_status, expected,
+            snapshot.now.clock_status(),
+            expected,
             "VMClock disruption marker {vmclock_disruption_marker}"
         );
         assert_eq!(snapshot.as_of, AS_OF, "the segment values are kept");
@@ -502,7 +506,8 @@ mod test {
 
         let snapshot = Snapshot::read(&paths.shm1, &paths.vmclock).expect("read the segment");
         assert_eq!(
-            snapshot.now.clock_status, published,
+            snapshot.now.clock_status(),
+            published,
             "the published status is kept"
         );
         assert_eq!(
@@ -520,7 +525,7 @@ mod test {
         let snapshot =
             Snapshot::read(&temp_paths.shm1, &temp_paths.vmclock).expect("read the segment");
         assert_eq!(
-            snapshot.now.clock_status,
+            snapshot.now.clock_status(),
             ClockStatus::Synchronized,
             "the status should be the published one"
         );
@@ -622,11 +627,11 @@ mod test {
     #[test]
     fn bound_growth_is_the_drift_plus_the_period_error() {
         let snapshot = Snapshot {
-            now: TimeWindow {
-                earliest: TimeSpec::new(1, 0),
-                latest: TimeSpec::new(3, 0),
-                clock_status: ClockStatus::Synchronized,
-            },
+            now: TimeWindow::new(
+                TimeSpec::new(1, 0),
+                TimeSpec::new(3, 0),
+                ClockStatus::Synchronized,
+            ),
             now_counter: 2,
             as_of: TimeSpec::new(2, 0),
             as_of_counter: 1,

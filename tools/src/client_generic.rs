@@ -75,15 +75,16 @@ impl From<clock_bound_client_v2::ClockBoundNowResult> for ClockBoundNowResult {
         }
     }
 }
+
 impl From<ClockBoundNowResultV3> for ClockBoundNowResult {
     fn from(value: ClockBoundNowResultV3) -> Self {
-        let midpoint = (value.latest + value.earliest) / 2;
-        let bound = (value.latest - value.earliest) / 2;
+        let midpoint = (value.latest() + value.earliest()) / 2;
+        let bound = (value.latest() - value.earliest()) / 2;
 
         ClockBoundNowResult {
             timestamp: timespec_to_nsecs(midpoint),
             ceb: timespec_to_nsecs(bound),
-            clock_status: ClockStatus::from(value.clock_status),
+            clock_status: ClockStatus::from(value.clock_status()),
         }
     }
 }

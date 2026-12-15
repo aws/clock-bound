@@ -48,9 +48,9 @@ clock-bound = "${siteConfig.version}"`,
 
 let mut client = Client::new()?;
 let window = client.now()?;
-match window.clock_status {
+match window.clock_status() {
     ClockStatus::Synchronized | ClockStatus::FreeRunning => {
-        println!("Time window: {:?} to {:?}", window.earliest, window.latest);
+        println!("Time window: {:?} to {:?}", window.earliest(), window.latest());
     }
     status => eprintln!("Time window not trustworthy, clock status: {status:?}"),
 }`,

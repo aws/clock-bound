@@ -189,18 +189,45 @@ enum VMClockSupportMismatch {
 
 /// The 2 timestamps which define true time
 ///
-/// True time lies between `earliest` and `latest` when the [`ClockStatus`]
-/// is [`Synchronized`](ClockStatus::Synchronized) or [`FreeRunning`](ClockStatus::FreeRunning)
+/// True time lies between [`earliest`](TimeWindow::earliest) and [`latest`](TimeWindow::latest)
+/// when the [`ClockStatus`] is [`Synchronized`](ClockStatus::Synchronized) or
+/// [`FreeRunning`](ClockStatus::FreeRunning)
 ///
 /// This is the output of the [`Client::now()`] function.
 #[derive(PartialEq, Eq, Clone, Debug)]
 pub struct TimeWindow {
+    earliest: TimeSpec,
+    latest: TimeSpec,
+    clock_status: ClockStatus,
+}
+
+impl TimeWindow {
+    /// Creates a [`TimeWindow`] from its parts.
+    pub(crate) fn new(earliest: TimeSpec, latest: TimeSpec, clock_status: ClockStatus) -> Self {
+        Self {
+            earliest,
+            latest,
+            clock_status,
+        }
+    }
+
     /// The earliest time that true time lies in
-    pub earliest: TimeSpec,
+    #[must_use]
+    pub fn earliest(&self) -> TimeSpec {
+        self.earliest
+    }
+
     /// The latest time that true time lies in
-    pub latest: TimeSpec,
+    #[must_use]
+    pub fn latest(&self) -> TimeSpec {
+        self.latest
+    }
+
     /// The clock status
-    pub clock_status: ClockStatus,
+    #[must_use]
+    pub fn clock_status(&self) -> ClockStatus {
+        self.clock_status
+    }
 }
 
 /// `ClockBoundSHM` handles access to the shared memory segment populated by the ClockBound daemon.
@@ -659,7 +686,7 @@ mod test {
             }
         };
 
-        assert_eq!(now_result.clock_status, ClockStatus::Disrupted);
+        assert_eq!(now_result.clock_status(), ClockStatus::Disrupted);
     }
 
     #[test]

@@ -26,9 +26,9 @@ pub struct BoundWindow {
 impl BoundWindow {
     pub fn new(cb_result: &TimeWindow) -> Self {
         Self {
-            earliest_ns: cb_result.earliest.num_nanoseconds(),
-            latest_ns: cb_result.latest.num_nanoseconds(),
-            clock_status: format!("{:?}", cb_result.clock_status),
+            earliest_ns: cb_result.earliest().num_nanoseconds(),
+            latest_ns: cb_result.latest().num_nanoseconds(),
+            clock_status: format!("{:?}", cb_result.clock_status()),
         }
     }
 
@@ -67,7 +67,7 @@ impl BoundCheck {
         let combined = BoundWindow::combine(&before, &after);
 
         let invalid_clockstate = !matches!(
-            (&sample.before.clock_status, &sample.after.clock_status),
+            (&sample.before.clock_status(), &sample.after.clock_status()),
             (
                 ClockStatus::Synchronized | ClockStatus::FreeRunning,
                 ClockStatus::Synchronized | ClockStatus::FreeRunning

@@ -158,7 +158,7 @@ impl RawSample {
         Sample {
             v3: self
                 .v3
-                .map(|w| Bound::from_window(w.earliest, w.latest, w.clock_status.into()))
+                .map(|w| Bound::from_window(w.earliest(), w.latest(), w.clock_status().into()))
                 .map_err(|e| format!("{e:?}")),
             v2: self
                 .v2

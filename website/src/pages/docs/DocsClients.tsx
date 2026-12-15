@@ -41,9 +41,9 @@ fn main() -> Result<(), Error> {
     let window: TimeWindow = client.now()?;
 
     // Only trust the time window when the clock is synchronized or free running.
-    match window.clock_status {
+    match window.clock_status() {
         ClockStatus::Synchronized | ClockStatus::FreeRunning => {
-            println!("Time window: {:?} to {:?}", window.earliest, window.latest);
+            println!("Time window: {:?} to {:?}", window.earliest(), window.latest());
         }
         status => eprintln!("Time window not trustworthy, clock status: {status:?}"),
     }

@@ -172,7 +172,7 @@ async fn wait_for_status(
             .now()
             .map_err(|error| anyhow!("a read failed while waiting for {target:?}: {error:?}"))?;
         let elapsed = started.elapsed();
-        let status = window.clock_status;
+        let status = window.clock_status();
         if status == target {
             info!("client reported {target:?} after {elapsed:?}");
             return Ok(());
@@ -204,10 +204,10 @@ async fn read_repeatedly(
         let window = client
             .now()
             .map_err(|error| anyhow!("read {read} of {count} failed: {error:?}"))?;
-        if window.clock_status != expected {
+        if window.clock_status() != expected {
             bail!(
                 "read {read} of {count} reported {:?}, expected {expected:?}",
-                window.clock_status
+                window.clock_status()
             );
         }
         tokio::time::sleep(interval).await;

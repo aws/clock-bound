@@ -55,8 +55,8 @@ struct StatusOutput {
 impl From<&Snapshot> for StatusOutput {
     fn from(snapshot: &Snapshot) -> Self {
         let (earliest, latest) = (
-            Instant::from_timespec(snapshot.now.earliest),
-            Instant::from_timespec(snapshot.now.latest),
+            Instant::from_timespec(snapshot.now.earliest()),
+            Instant::from_timespec(snapshot.now.latest()),
         );
         let now = earliest.midpoint(latest);
         let (as_of, void_after) = (
@@ -68,7 +68,7 @@ impl From<&Snapshot> for StatusOutput {
             .expect("the daemon writes a positive counter period");
 
         let (current_time, current_time_error_bound, current_time_error_bound_growth) = if matches!(
-            snapshot.now.clock_status,
+            snapshot.now.clock_status(),
             ClockStatus::Synchronized | ClockStatus::FreeRunning
         ) {
             (
@@ -81,7 +81,7 @@ impl From<&Snapshot> for StatusOutput {
         };
 
         let (last_clock_sync, last_clock_sync_valid_until) =
-            if snapshot.now.clock_status == ClockStatus::Disrupted {
+            if snapshot.now.clock_status() == ClockStatus::Disrupted {
                 (render::timestamp(as_of), render::timestamp(void_after))
             } else {
                 let (synced, void) = (render::timestamp(as_of), render::timestamp(void_after));
@@ -93,7 +93,7 @@ impl From<&Snapshot> for StatusOutput {
             };
 
         Self {
-            clock_status: ClockStatusName::from(snapshot.now.clock_status).as_str(),
+            clock_status: ClockStatusName::from(snapshot.now.clock_status()).as_str(),
             current_time,
             current_time_error_bound,
             current_time_error_bound_growth,
@@ -217,11 +217,11 @@ mod test {
         let bound_now = TimeSpec::nanoseconds(bound_now_nanos);
         let elapsed_ticks = u64::try_from(elapsed_nanos * 34 / 10).expect("a forward elapsed time");
         Snapshot::builder()
-            .now(TimeWindow {
-                earliest: now - bound_now,
-                latest: now + bound_now,
+            .now(TimeWindow::new(
+                now - bound_now,
+                now + bound_now,
                 clock_status,
-            })
+            ))
             .now_counter(AS_OF_COUNTER + elapsed_ticks)
             .as_of(as_of())
             .as_of_counter(AS_OF_COUNTER)
