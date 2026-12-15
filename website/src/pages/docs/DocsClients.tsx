@@ -31,9 +31,9 @@ clock-bound = "${siteConfig.version}"`}
       <p className="mt-4">Then use it in your application:</p>
       <TerminalWindow
         title="main.rs"
-        code={`use clock_bound::{Client, ClockStatus, Error, TimeWindow};
+        code={`use clock_bound::{Client, ClockStatus, TimeWindow};
 
-fn main() -> Result<(), Error> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Opens the daemon's shared-memory segment.
     let mut client = Client::new()?;
 
