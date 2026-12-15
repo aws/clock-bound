@@ -97,8 +97,31 @@ jobs:
         uses: actions/download-artifact@v5
         with:
           name: clockbound-${{ matrix.arch }}
-      - run: chmod +x test-system clockbound
-      - run: ./test-system cbctl-sources --help
+      - name: Download cbctl artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: cbctl-${{ matrix.arch }}
+      - run: chmod +x test-system clockbound cbctl
+      - name: Run cbctl-sources test
+        run: |
+          sudo ./test-system cbctl-sources \
+            --clockbound ./clockbound \
+            --cbctl ./cbctl \
+            --verbose
+      - name: Upload clockbound log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cbctl-sources-clockbound-log-${{ matrix.arch }}
+          path: clockbound.log
+          if-no-files-found: ignore
+      - name: Upload daemon logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cbctl-sources-daemon-logs-${{ matrix.arch }}
+          path: cbctl-sources
+          if-no-files-found: ignore
 
   cbctl_waitsync_tests:
     name: cbctl_waitsync_tests

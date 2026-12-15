@@ -1,0 +1,9 @@
+# cbctl-sources case `disabled_sources_stream_is_reported`: the sources stream is off. The
+# synchronization stream stays on so the log directory exists, and `cbctl sources` must report
+# the missing file rather than a missing directory.
+
+[logging]
+log_directory = "/var/log/clockbound-test-cbctl-sources"
+
+[logging.synchronization]
+enabled = true

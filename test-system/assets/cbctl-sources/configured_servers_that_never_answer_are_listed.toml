@@ -1,0 +1,17 @@
+# cbctl-sources case `configured_servers_that_never_answer_are_listed`: the built-in sources plus
+# two TEST-NET-1 (RFC 5737) servers, which are routable but never answer.
+
+[logging]
+log_directory = "/var/log/clockbound-test-cbctl-sources"
+
+[logging.synchronization]
+enabled = true
+
+[logging.sources]
+enabled = true
+
+[[sources.ntp]]
+server = "192.0.2.1"
+
+[[sources.ntp]]
+server = "192.0.2.2"

@@ -2510,6 +2510,7 @@ name = "test-system"
 version = "3.0.0-rc.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "clock-bound",
  "clock-bound-client",
@@ -2525,6 +2526,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "toml",
  "tracing",
  "tracing-subscriber",
 ]

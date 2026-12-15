@@ -1,0 +1,10 @@
+# cbctl-sources case `default_sources_are_listed`: only the built-in sources.
+
+[logging]
+log_directory = "/var/log/clockbound-test-cbctl-sources"
+
+[logging.synchronization]
+enabled = true
+
+[logging.sources]
+enabled = true

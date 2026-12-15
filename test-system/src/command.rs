@@ -17,7 +17,7 @@ pub mod v3_client;
 /// Every test this binary can run.
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Test the `cbctl sources` command. Not implemented yet.
+    /// Test the `cbctl sources` command against a daemon that the test starts itself.
     CbctlSources(cbctl_sources::Args),
     /// Test the `cbctl status` command.
     CbctlStatus(cbctl_status::Args),

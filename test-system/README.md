@@ -19,7 +19,7 @@ tests rather than imported from the daemon's code.
 | [`configuration`](#configuration) | The daemon's configuration handling | yes |
 | [`v2-client`](#v2-client) | The published ClockBound 2.x client crate (`clock-bound-client` 2.x) | yes |
 | [`v2-client-migration`](#v2-client-migration) | The ClockBound 2.x client API names still compile and work | compile check only |
-| `cbctl-sources` | The `cbctl sources` command | placeholder |
+| [`cbctl-sources`](#cbctl-sources) | The `cbctl sources` command, with the EC2 default sources, configured sources that never answer, and the sources stream off | yes |
 | [`cbctl-status`](#cbctl-status) | The `cbctl status` command | yes |
 | [`cbctl-waitsync`](#cbctl-waitsync) | The `cbctl waitsync` command | yes |
 | `log-schema` | The daemon's log files match their schema | placeholder |
@@ -224,6 +224,40 @@ The output should look something like the following:
 $ ./test-system v2-client-migration
 2024-03-07T19:34:00.475Z  INFO test_system::command::v2_client_migration: clockbound now: true time is within [earliest, latest] seconds since Jan 1 1970 earliest=1709840040.474890494 latest=1709840040.475674190 clock_status=Synchronized
 2024-03-07T19:34:08.634Z  INFO test_system::command::v2_client_migration: timed calls to clockbound now duration_seconds=8.158869083999999 call_count=100000000 tps=12256600
+```
+
+## cbctl-sources
+
+Tests the `cbctl sources` command against a daemon that the test starts itself. It stops
+chronyd, then runs the cases below in order. Each case starts a fresh daemon with the sources
+stream in `/var/log/clockbound-test-cbctl-sources`, waits for the periodic `sources.log`
+snapshots, then checks that the `cbctl sources` table matches the snapshot its footer names and that the
+snapshot describes the sources the daemon was given.
+
+Each case's daemon configuration is `test-system/assets/cbctl-sources/<case>.toml`, embedded in
+the binary at build time, so the test needs no files beside it.
+
+| Case | Daemon configuration | Checks |
+|---|---|---|
+| `default_sources_are_listed` | No configured sources | Amazon Time Sync is synchronized and selected; 1 to 5 `time.aws.com` pool rows are listed; after the daemon stops, `cbctl sources` warns that the snapshot is stale |
+| `configured_servers_that_never_answer_are_listed` | Servers `192.0.2.1` and `192.0.2.2`, which never answer | Each configured server appears exactly once, unanswered, never selected, with its requests growing |
+| `disabled_sources_stream_is_reported` | Sources stream off | `cbctl sources` exits with code 1 and reports that `sources.log` was not found |
+
+Every snapshot must also hold these invariants: responses never exceed requests, counters never
+go backwards, identifiers are unique, and at most one source is selected. Without `--log-dir`,
+`cbctl sources` must not find the logs. That check is skipped, with a warning, when
+`/var/log/clockbound/sources.log` already exists on the host.
+
+The first failure stops the run, and so do Ctrl-C, SIGTERM and SIGHUP. Either way ClockBound is
+stopped, and chronyd is started again (or left as it was, with `--restore-prior-chronyd-state`).
+Each case clears the log directory when it starts, and a copy of each case's daemon logs and
+configuration is kept in `cbctl-sources/<case>/`. The run takes about 7 minutes, since the daemon
+writes a snapshot every 60 seconds.
+
+```sh
+sudo ./target/test-release/test-system cbctl-sources \
+  --clockbound ./target/release/clockbound \
+  --cbctl ./target/release/cbctl
 ```
 
 ## cbctl-status
