@@ -67,6 +67,22 @@ jobs:
       - run: echo "Run ntp source test!"
       - run: ./test-daemon-component ntp-source
 
+  ntp_socket_tests:
+    name: NTP Socket tests
+    needs: build
+    runs-on:
+      - codebuild-${{ vars.PHC_X86_FLEET }}-${{ github.run_id }}-${{ github.run_attempt }}
+        buildspec-override:true
+    steps:
+      - name: Download test-daemon-component artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: test-daemon-component
+      - run: ls
+      - run: echo "Change permissions of artifact."
+      - run: chmod 755 test-daemon-component
+      - run: echo "Run ntp socket test!"
+      - run: ./test-daemon-component ntp-socket
   pool_tests:
     name: Pool tests
     needs: build

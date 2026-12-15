@@ -10,13 +10,13 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use std::net::Ipv6Addr;
-use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 
 use crate::daemon::RunLoopControl;
 use crate::daemon::io::ControlRequest;
 use crate::daemon::io::InUseIpAddrs;
+use crate::daemon::io::ntp::ConnectedSocket;
 use crate::daemon::message::{AddPoolAddr, Dns as DnsMessage, RemovePoolAddr};
 
 /// Time before re-selecting a bad host
@@ -253,7 +253,7 @@ impl Resolver {
             .copied();
 
         let supports_ipv6 = if let Some(ipv6_addr) = ipv6_addr {
-            self.verify_ipv6(ipv6_addr).await
+            Self::verify_ipv6(ipv6_addr)
         } else {
             false
         };
@@ -461,21 +461,17 @@ impl Resolver {
 
     /// Do a sanity check that IPv6 is available on this platform
     ///
-    /// Checking via a bind to IPv6 localhost support is compiled in. Calling connect will
-    /// verify that if there are any local issues with trying to route to this ipv6 address
+    /// Creating an IPv6 socket verifies IPv6 support is compiled in. Connecting it verifies
+    /// that there are no local issues routing to this IPv6 address. UDP connect sends nothing.
     ///
     /// This is a low-dependency and platform independent way of doing this check right now.
-    async fn verify_ipv6(&self, server_addr: Ipv6Addr) -> bool {
-        let socket = match UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).await {
-            Ok(s) => s,
-            Err(error) => {
-                debug!(?error, %server_addr, "Unable to bind IPv6 socket.");
-                return false;
-            }
-        };
-
-        match socket.connect((server_addr, 123)).await {
-            Ok(()) => {
+    ///
+    /// # Panics
+    /// Panics if called outside the context of a tokio runtime with the IO driver enabled,
+    /// because [`ConnectedSocket::connect`] registers the socket with the runtime.
+    fn verify_ipv6(server_addr: Ipv6Addr) -> bool {
+        match ConnectedSocket::connect((server_addr, 123).into()) {
+            Ok(_) => {
                 trace!(%server_addr, "IPv6 connectivity verified.");
                 true
             }

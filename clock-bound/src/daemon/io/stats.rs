@@ -70,7 +70,7 @@ impl TryFrom<&Result<event::Ntp, NtpIoError>> for LastResponse {
             Err(NtpIoError::TscOrder { post, .. }) => {
                 (TscCount::new(*post as i64), ResponseKind::Synchronized)
             }
-            Err(NtpIoError::SampleIo(_) | NtpIoError::Bind(_) | NtpIoError::Timeout(_)) => {
+            Err(NtpIoError::SampleIo(_) | NtpIoError::Connect(_) | NtpIoError::Timeout(_)) => {
                 return Err(NoResponse);
             }
         };
@@ -222,8 +222,8 @@ mod tests {
         Err(NtpIoError::SampleIo(io::Error::from(ErrorKind::ConnectionRefused))),
         None
     )]
-    #[case::bind(
-        Err(NtpIoError::Bind(io::Error::from(ErrorKind::AddrNotAvailable))),
+    #[case::connect(
+        Err(NtpIoError::Connect(io::Error::from(ErrorKind::AddrNotAvailable))),
         None
     )]
     fn last_response_comes_from_any_reply_to_our_request(

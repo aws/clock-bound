@@ -345,6 +345,7 @@ dependencies = [
  "rstest 0.26.1",
  "serde",
  "serde_json",
+ "socket2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

@@ -2,19 +2,20 @@
 
 use std::{
     io::{self, ErrorKind},
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::SocketAddr,
     num::Wrapping,
     sync::Arc,
 };
 use thiserror::Error;
 use tokio::{
-    net::UdpSocket,
     sync::{mpsc, watch},
     time::{self, Duration, Instant, Interval, MissedTickBehavior, interval_at},
 };
 use tracing::{debug, trace, warn};
 
+pub mod connected_socket;
 pub mod packet;
+pub use connected_socket::ConnectedSocket;
 pub use packet::{ExtensionField, Fec2V1Value as DaemonInfo, Packet, UnusableNtpResponse};
 
 use crate::daemon::{
@@ -36,8 +37,8 @@ use packet::Timestamp;
 pub enum NtpIoError {
     #[error("Sample IO failure.")]
     SampleIo(#[source] io::Error),
-    #[error("Socket bind failure")]
-    Bind(#[source] io::Error),
+    #[error("Socket connect failure")]
+    Connect(#[source] io::Error),
     #[error("Operation timed out.")]
     Timeout(#[from] time::error::Elapsed),
     #[error("TSC order failure. tsc_pre: {pre}. tsc_post: {post}")]
@@ -55,16 +56,22 @@ impl NtpIoError {
     /// replacement can be selected, either because it is unreachable or because it is
     /// reachable but will not give us a usable sample.
     ///
-    /// Errors from `bind(2)`, `send_to(2)`, and `recv_from(2)`, as well as timeouts, mean the
+    /// Errors from `connect(2)`, `send(2)`, and `recv(2)`, as well as timeouts, mean the
     /// source is unreachable and should be replaced.
     ///
     /// This gates reselection on more than timeouts. A host's network stack can change
     /// underneath us: an IPv6 route can disappear, IPv6 can be disabled entirely, or an
-    /// address can stop being locally available. When that happens the local `bind` or the
-    /// `send_to`/`recv_from` fails with a routing or address-family error rather than timing
+    /// address can stop being locally available. When that happens the local `connect` or the
+    /// `send`/`recv` fails with a routing or address-family error rather than timing
     /// out. Treating those as "unreachable" lets the DNS resolver quarantine the dead address
     /// and reselect a reachable one, so the daemon stays resilient across network-stack changes
     /// instead of pinning a permanently-broken source.
+    ///
+    /// A refused connection ([`ErrorKind::ConnectionRefused`]) also returns `true`. The socket is
+    /// connected, so an ICMP port unreachable from the server surfaces as `ECONNREFUSED` on the
+    /// next `send`/`recv`. The remote host is up but nothing serves NTP there, so the source is
+    /// no more usable than one that times out. This is a remote condition, not a local routing
+    /// failure, so [`NtpIoError::indicates_local_routing_failure`] stays `false` for it.
     ///
     /// A [`NtpIoError::UnusableNtpResponse`] also returns `true`. The server answered our request
     /// but it reported a state we cannot use (e.g. unsynchronized).
@@ -74,7 +81,9 @@ impl NtpIoError {
     pub fn indicates_unreachable_or_unusable_source(&self) -> bool {
         match self {
             NtpIoError::Timeout(_) | NtpIoError::UnusableNtpResponse { .. } => true,
-            NtpIoError::Bind(e) | NtpIoError::SampleIo(e) => is_unreachable_io_error(e),
+            NtpIoError::Connect(e) | NtpIoError::SampleIo(e) => {
+                e.kind() == ErrorKind::ConnectionRefused || is_unreachable_io_error(e)
+            }
             NtpIoError::TscOrder { .. } => false,
         }
     }
@@ -85,7 +94,7 @@ impl NtpIoError {
     /// This logic can be used to determine IPv4/IPv6 stack changes.
     pub fn indicates_local_routing_failure(&self) -> bool {
         match self {
-            NtpIoError::Bind(e) | NtpIoError::SampleIo(e) => is_unreachable_io_error(e),
+            NtpIoError::Connect(e) | NtpIoError::SampleIo(e) => is_unreachable_io_error(e),
             NtpIoError::Timeout(_)
             | NtpIoError::UnusableNtpResponse { .. }
             | NtpIoError::TscOrder { .. } => false,
@@ -93,7 +102,7 @@ impl NtpIoError {
     }
 }
 
-/// Classifies an [`io::Error`] from `bind`/`send_to`/`recv_from` as a routing or
+/// Classifies an [`io::Error`] from `connect`/`send`/`recv` as a routing or
 /// address-family failure that means this destination is unreachable on the current host.
 ///
 /// returning true here means that the remote endpoint is unreachable and should
@@ -123,18 +132,6 @@ fn is_unreachable_io_error(error: &io::Error) -> bool {
     }
 
     false
-}
-
-/// Returns the address-family-matched wildcard bind address for a destination.
-///
-/// Some systems enable `IPV6_V6ONLY` by default, so a single unspecified socket
-/// cannot serve both families. Bind the wildcard address matching the destination's
-/// family instead.
-fn wildcard_bind_addr(destination: SocketAddr) -> SocketAddr {
-    match destination {
-        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
-        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
-    }
 }
 
 /// Base NTP IO struct holding common components shared by all NTP-based IO sources.
@@ -268,11 +265,11 @@ impl Ntp {
     /// Samples the NTP source by building a packet, sending it, and awaiting a response.
     ///
     /// Handles counter management, packet construction with configured extensions,
-    /// socket binding, and the NTP request/response cycle. The request and any response are
+    /// socket connection, and the NTP request/response cycle. The request and any response are
     /// counted on the source's [`IOStats`].
     ///
     /// # Errors
-    /// Returns an error if the socket cannot be bound, the operation times out,
+    /// Returns an error if the socket cannot be connected, the operation times out,
     /// or the TSC counter ordering is invalid.
     pub async fn sample(&mut self) -> Result<event::Ntp, NtpIoError> {
         let counter = self.transmit_counter.0;
@@ -286,16 +283,11 @@ impl Ntp {
             .build();
         packet.emit_bytes(&mut self.buffer);
 
-        let bind_address = wildcard_bind_addr(self.socket_address);
-
-        let socket = UdpSocket::bind(bind_address)
-            .await
-            .map_err(NtpIoError::Bind)?;
+        let socket = ConnectedSocket::connect(self.socket_address).map_err(NtpIoError::Connect)?;
 
         let mut request_sent = false;
         let result = sample_packet(
             &socket,
-            self.socket_address,
             &mut self.buffer,
             self.timeout,
             counter,
@@ -476,8 +468,7 @@ struct BurstState {
 ///   unsynchronized ([`NtpIoError::UnusableResponse`])
 /// - the TSC readings bounding the exchange are out of order ([`NtpIoError::TscOrder`])
 async fn sample_packet(
-    socket: &UdpSocket,
-    addr: SocketAddr,
+    socket: &ConnectedSocket,
     send_recv_buffer: &mut [u8],
     timeout: std::time::Duration,
     expected_counter: u64,
@@ -485,13 +476,7 @@ async fn sample_packet(
 ) -> Result<event::Ntp, NtpIoError> {
     let fut = tokio::time::timeout(
         timeout,
-        inner_timeout(
-            socket,
-            addr,
-            send_recv_buffer,
-            expected_counter,
-            request_sent,
-        ),
+        inner_timeout(socket, send_recv_buffer, expected_counter, request_sent),
     );
 
     let (send_timestamp, ntp_data, received_timestamp) = match fut.await? {
@@ -551,21 +536,17 @@ async fn sample_packet(
 // `request_sent` is set as soon as the request has been sent. It is a flag, not part of the
 // return value, because the timeout drops this future without a return value when it elapses.
 async fn inner_timeout(
-    socket: &UdpSocket,
-    addr: SocketAddr,
+    socket: &ConnectedSocket,
     send_recv_buffer: &mut [u8],
     expected_counter: u64,
     request_sent: &mut bool,
 ) -> Result<(u64, NtpData, u64), InnerSamplePacketError> {
     let send_timestamp = read_timestamp_counter_begin();
-    socket.send_to(send_recv_buffer, addr).await?;
+    socket.send(send_recv_buffer).await?;
     *request_sent = true;
     loop {
-        let (len, recv_addr) = socket.recv_from(send_recv_buffer).await?;
+        let len = socket.recv(send_recv_buffer).await?;
         let received_timestamp = read_timestamp_counter_end();
-        if recv_addr != addr {
-            continue;
-        }
         let Ok((_, ntp_packet)) = Packet::parse_from_bytes(&send_recv_buffer[..len])
             .inspect_err(|e| trace!(parse_error = ?e.to_string(), "Parsing error."))
         else {
@@ -650,17 +631,23 @@ mod tests {
     }
 
     #[test]
-    fn indicates_unreachable_or_unusable_source_for_bind_errors() {
-        let unreachable = NtpIoError::Bind(io::Error::from(ErrorKind::NetworkUnreachable));
+    fn indicates_unreachable_or_unusable_source_for_connect_errors() {
+        let unreachable = NtpIoError::Connect(io::Error::from(ErrorKind::NetworkUnreachable));
         assert!(
             unreachable.indicates_unreachable_or_unusable_source(),
-            "Bind with NetworkUnreachable should indicate an unreachable source"
+            "Connect with NetworkUnreachable should indicate an unreachable source"
         );
 
-        let transient = NtpIoError::Bind(io::Error::from(ErrorKind::ConnectionRefused));
+        let refused = NtpIoError::Connect(io::Error::from(ErrorKind::ConnectionRefused));
+        assert!(
+            refused.indicates_unreachable_or_unusable_source(),
+            "Connect with ConnectionRefused should indicate an unreachable source"
+        );
+
+        let transient = NtpIoError::Connect(io::Error::from(ErrorKind::PermissionDenied));
         assert!(
             !transient.indicates_unreachable_or_unusable_source(),
-            "Bind with ConnectionRefused should not indicate an unreachable source"
+            "Connect with PermissionDenied should not indicate an unreachable source"
         );
     }
 
@@ -672,10 +659,16 @@ mod tests {
             "SampleIo with NetworkUnreachable should indicate an unreachable source"
         );
 
-        let transient = NtpIoError::SampleIo(io::Error::from(ErrorKind::ConnectionRefused));
+        let refused = NtpIoError::SampleIo(io::Error::from(ErrorKind::ConnectionRefused));
+        assert!(
+            refused.indicates_unreachable_or_unusable_source(),
+            "SampleIo with ConnectionRefused should indicate an unreachable source"
+        );
+
+        let transient = NtpIoError::SampleIo(io::Error::from(ErrorKind::PermissionDenied));
         assert!(
             !transient.indicates_unreachable_or_unusable_source(),
-            "SampleIo with ConnectionRefused should not indicate an unreachable source"
+            "SampleIo with PermissionDenied should not indicate an unreachable source"
         );
     }
 
@@ -716,19 +709,19 @@ mod tests {
     }
 
     #[rstest]
-    #[case::bind_network_unreachable(
-        NtpIoError::Bind(io::Error::from(ErrorKind::NetworkUnreachable)),
+    #[case::connect_network_unreachable(
+        NtpIoError::Connect(io::Error::from(ErrorKind::NetworkUnreachable)),
         true
     )]
     #[cfg_attr(
         unix,
-        case::bind_af_not_supported(
-            NtpIoError::Bind(io::Error::from_raw_os_error(libc::EAFNOSUPPORT)),
+        case::connect_af_not_supported(
+            NtpIoError::Connect(io::Error::from_raw_os_error(libc::EAFNOSUPPORT)),
             true
         )
     )]
-    #[case::bind_connection_refused(
-        NtpIoError::Bind(io::Error::from(ErrorKind::ConnectionRefused)),
+    #[case::connect_connection_refused(
+        NtpIoError::Connect(io::Error::from(ErrorKind::ConnectionRefused)),
         false
     )]
     #[case::sample_io_addr_not_available(
@@ -768,29 +761,5 @@ mod tests {
             !error.indicates_local_routing_failure(),
             "Timeout should not indicate a local routing failure"
         );
-    }
-
-    #[test]
-    fn wildcard_bind_addr_matches_v4_destination() {
-        let dest: SocketAddr = "1.2.3.4:123".parse().unwrap();
-        let addr = wildcard_bind_addr(dest);
-        assert_eq!(
-            addr,
-            SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
-            "V4 destination should produce the IPv4 wildcard address"
-        );
-        assert!(addr.is_ipv4(), "V4 destination should bind an IPv4 address");
-    }
-
-    #[test]
-    fn wildcard_bind_addr_matches_v6_destination() {
-        let dest: SocketAddr = "[2001:db8::1]:123".parse().unwrap();
-        let addr = wildcard_bind_addr(dest);
-        assert_eq!(
-            addr,
-            SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
-            "V6 destination should produce the IPv6 wildcard address"
-        );
-        assert!(addr.is_ipv6(), "V6 destination should bind an IPv6 address");
     }
 }

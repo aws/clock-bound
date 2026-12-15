@@ -1,7 +1,7 @@
 //! Run a ClockBound daemon component test, selected by subcommand.
 use clap::Parser;
 use test_daemon_component::command::{
-    Commands, adjust_clock, amazon_time_sync, ntp_source, phc, pool, vmclock,
+    Commands, adjust_clock, amazon_time_sync, ntp_socket, ntp_source, phc, pool, vmclock,
 };
 
 /// Tests that exercise ClockBound daemon components in-process.
@@ -17,6 +17,7 @@ fn main() {
     match cli.command {
         Commands::AdjustClock => block_on(adjust_clock::run()),
         Commands::AmazonTimeSync => block_on(amazon_time_sync::run()),
+        Commands::NtpSocket => block_on(ntp_socket::run()),
         Commands::NtpSource => block_on(ntp_source::run()),
         Commands::Phc => block_on(phc::run()),
         Commands::Pool(args) => block_on(pool::run(args)),

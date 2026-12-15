@@ -12,6 +12,7 @@ each one lives in `src/command/<name>.rs`.
 |---|---|---|
 | [`amazon-time-sync`](#amazon-time-sync) | The Amazon Time Sync NTP runner | yes |
 | [`ntp-source`](#ntp-source) | The `NTPSource` runner | yes |
+| [`ntp-socket`](#ntp-socket) | The `ConnectedSocket` UDP socket used by NTP IO | yes |
 | [`pool`](#pool) | The daemon's IO loop for DNS-backed NTP pools | yes |
 | [`phc`](#phc) | The PHC runner | yes |
 | [`vmclock`](#vmclock) | The VMClock runner | yes |
@@ -117,6 +118,27 @@ Packet received from host (2 / 2)
 TEST COMPLETE
 ```
 
+## ntp-socket
+Validates `ConnectedSocket`, the connected UDP socket used by the NTP IO sources. The test
+checks that the kernel assigns a concrete local address and port on connect, that the socket
+exchanges datagrams with its peer, that datagrams from other peers are dropped, and that
+connecting to the Amazon Time Sync address picks a non-loopback source address. Connecting
+a UDP socket sends no packet.
+### Prerequisites
+The host must have a route to `169.254.169.123`, as on an AWS instance.
+### Running
+```sh
+cd target/release/
+./test-daemon-component ntp-socket
+```
+The output should look something like the following:
+```sh
+$ ./test-daemon-component ntp-socket
+  loopback: local_addr=127.0.0.1:40218 peer_addr=127.0.0.1:46426
+  filtering: datagram from a non-peer was dropped
+  route: local_addr=10.39.222.78:51624 peer_addr=169.254.169.123:123
+ntp_socket: all checks passed
+```
 ## pool
 
 An end-to-end exercise of the daemon's IO loop for DNS-backed NTP pools: real DNS

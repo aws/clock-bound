@@ -297,7 +297,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::bind(|| NtpIoError::Bind(io::Error::from(ErrorKind::NetworkUnreachable)))]
+    #[case::connect(|| NtpIoError::Connect(io::Error::from(ErrorKind::NetworkUnreachable)))]
     #[case::sample_io(routing_err)]
     #[tokio::test]
     async fn routing_failures_at_threshold_swap_and_reset_counter(

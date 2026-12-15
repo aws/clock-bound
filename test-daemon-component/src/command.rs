@@ -3,6 +3,7 @@ use clap::Subcommand;
 
 pub mod adjust_clock;
 pub mod amazon_time_sync;
+pub mod ntp_socket;
 pub mod ntp_source;
 pub mod phc;
 pub mod pool;
@@ -15,6 +16,8 @@ pub enum Commands {
     AdjustClock,
     /// Sample NTP packets from the Amazon Time Sync Service and check the polling rate.
     AmazonTimeSync,
+    /// Check that `ConnectedSocket` connects UDP sockets without an explicit bind.
+    NtpSocket,
     /// Sample NTP packets from a custom NTP server.
     NtpSource,
     /// Sample the PHC and check the polling rate.

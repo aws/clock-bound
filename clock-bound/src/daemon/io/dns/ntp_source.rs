@@ -145,7 +145,7 @@ impl NtpSource {
         match result {
             // Errors that indicate the remote source is not providing usable responses counts
             // toward the consecutive failure budget and eventually trigger reselection.
-            // This covers plain timeouts, bind/send failures caused by routing or address-family
+            // This covers plain timeouts, connect/send failures caused by routing or address-family
             // problems (e.g. an IPv6 route or the IPv6 stack disappearing underneath us),
             // and responses where the server answered but reported an unusable state (e.g.
             // unsynchronized). A reachable-but-unusable source is as useless to us as an
@@ -383,13 +383,27 @@ mod tests {
         assert_eq!(source.consecutive_unreachable_or_unusable_count, 0);
 
         let io_err = NtpIoError::SampleIo(std::io::Error::new(
-            std::io::ErrorKind::ConnectionRefused,
-            "connection refused",
+            std::io::ErrorKind::PermissionDenied,
+            "permission denied",
         ));
         source.handle_ntp_sample_result(Err(io_err)).await;
 
         assert_eq!(source.consecutive_unreachable_or_unusable_count, 0);
         assert!(!source.sent_unreachable_msg);
+    }
+
+    #[tokio::test]
+    async fn connection_refused_increments_consecutive_unreachable_count() {
+        let (mut source, _rx, _resolver_rx) = create_test_ntp_source();
+        assert_eq!(source.consecutive_unreachable_or_unusable_count, 0);
+
+        let io_err = NtpIoError::SampleIo(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            "connection refused",
+        ));
+        source.handle_ntp_sample_result(Err(io_err)).await;
+
+        assert_eq!(source.consecutive_unreachable_or_unusable_count, 1);
     }
 
     #[tokio::test]

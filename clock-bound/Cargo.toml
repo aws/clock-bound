@@ -58,6 +58,7 @@ tracing-subscriber = { version = "0.3", features = [
 ], optional = true }
 futures = { version = "0.3", optional = true }
 rand = { version = "0.9.2", optional = true }
+socket2 = { version = "0.6.5", optional = true }
 
 [dev-dependencies]
 approx = "0.5"
@@ -96,6 +97,7 @@ daemon = [
   "dep:md5",
   "dep:rand",
   "dep:serde_json",
+  "dep:socket2",
   "tracing-subscriber",
   "nix/feature",
   "nix/ioctl",
