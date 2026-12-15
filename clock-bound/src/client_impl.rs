@@ -1,6 +1,6 @@
 //! The [`Client`] and the [`TimeWindow`] it returns.
 use crate::error::{NowError, OpenError, Segment};
-pub use crate::shm::ClockStatus;
+use crate::shm;
 use crate::shm::SHM_DEFAULT_PATH;
 use crate::shm::ShmReader;
 use crate::shm::{ClockErrorBoundV3, TimeWindowWithCounter};
@@ -352,6 +352,73 @@ impl TimeWindow {
     #[must_use]
     pub fn clock_status(&self) -> ClockStatus {
         self.clock_status
+    }
+}
+
+/// The status of the clock, which says whether a [`TimeWindow`] can be trusted.
+///
+/// The statuses are mutually exclusive. A [`TimeWindow`] only contains true time when the status
+/// is [`Synchronized`](ClockStatus::Synchronized) or [`FreeRunning`](ClockStatus::FreeRunning).
+/// Check the status on every read, with a `match` that handles every variant.
+///
+/// # Examples
+///
+/// ```
+/// use clock_bound::ClockStatus;
+///
+/// fn can_trust(status: ClockStatus) -> bool {
+///     match status {
+///         ClockStatus::Synchronized | ClockStatus::FreeRunning => true,
+///         ClockStatus::Unknown | ClockStatus::Disrupted => false,
+///     }
+/// }
+///
+/// assert!(can_trust(ClockStatus::Synchronized));
+/// assert!(!can_trust(ClockStatus::Disrupted));
+/// ```
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ClockStatus {
+    /// The status of the clock is unknown.
+    ///
+    /// Error-bounded timestamps should not be trusted. This is also reported when the daemon has
+    /// not updated its segment for longer than the validity horizon it publishes.
+    Unknown,
+    /// The clock is kept accurate by the synchronization daemon.
+    ///
+    /// Error-bounded timestamps can be trusted.
+    Synchronized,
+    /// The clock is free running and not updated by the synchronization daemon.
+    ///
+    /// Error-bounded timestamps can be trusted. The bound grows with time to cover the drift of
+    /// the oscillator.
+    FreeRunning,
+    /// The clock has been disrupted and the accuracy of time cannot be bounded.
+    ///
+    /// Error-bounded timestamps should not be trusted. This happens when the VMClock reports an
+    /// event such as a live migration that the daemon has not recovered from yet.
+    Disrupted,
+}
+
+impl From<shm::ClockStatus> for ClockStatus {
+    fn from(status: shm::ClockStatus) -> Self {
+        match status {
+            shm::ClockStatus::Unknown => Self::Unknown,
+            shm::ClockStatus::Synchronized => Self::Synchronized,
+            shm::ClockStatus::FreeRunning => Self::FreeRunning,
+            shm::ClockStatus::Disrupted => Self::Disrupted,
+        }
+    }
+}
+// Only tests write a client status into a segment.
+#[cfg(test)]
+impl From<ClockStatus> for shm::ClockStatus {
+    fn from(status: ClockStatus) -> Self {
+        match status {
+            ClockStatus::Unknown => Self::Unknown,
+            ClockStatus::Synchronized => Self::Synchronized,
+            ClockStatus::FreeRunning => Self::FreeRunning,
+            ClockStatus::Disrupted => Self::Disrupted,
+        }
     }
 }
 
@@ -994,7 +1061,7 @@ mod test {
             .as_of(TimeSpec::new(100, 0))
             .void_after(TimeSpec::new(10, 0))
             .max_drift_ppb(1_000_000_000)
-            .clock_status(ClockStatus::Synchronized)
+            .clock_status(shm::ClockStatus::Synchronized)
             .clock_disruption_support_enabled(true)
             .build(ClockErrorBoundLayoutVersion::V3);
         writer.write(&ceb);
@@ -1009,7 +1076,7 @@ mod test {
         ClockErrorBoundGeneric::builder()
             .as_of(TimeSpec::new(100, 0))
             .void_after(TimeSpec::new(200, 0))
-            .clock_status(ClockStatus::Synchronized)
+            .clock_status(shm::ClockStatus::Synchronized)
             .disruption_marker(disruption_marker)
             .clock_disruption_support_enabled(clock_disruption_support_enabled)
             .build(ClockErrorBoundLayoutVersion::V3)

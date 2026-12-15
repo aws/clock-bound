@@ -273,30 +273,13 @@ impl fmt::Display for ShmError {
 
 impl Error for ShmError {}
 
-/// The status of the clock, which says whether a [`TimeWindow`] can be trusted.
+/// The status of the clock, as written in the ClockBound shared memory segment.
 ///
-/// The statuses are mutually exclusive. A [`TimeWindow`] only contains true time when the status
-/// is [`Synchronized`](ClockStatus::Synchronized) or [`FreeRunning`](ClockStatus::FreeRunning).
-/// Check the status on every read, with a `match` that handles every variant.
+/// This is the on-segment representation. The client exposes [`crate::ClockStatus`] instead, and
+/// converts from this type when it builds a [`TimeWindow`].
 ///
 /// The enum is `repr(i32)`: it is a field of the ClockBound shared memory segment, and an explicit
 /// representation keeps the layout the same for C code compiled with specific flags.
-///
-/// # Examples
-///
-/// ```
-/// use clock_bound::ClockStatus;
-///
-/// fn can_trust(status: ClockStatus) -> bool {
-///     match status {
-///         ClockStatus::Synchronized | ClockStatus::FreeRunning => true,
-///         ClockStatus::Unknown | ClockStatus::Disrupted => false,
-///     }
-/// }
-///
-/// assert!(can_trust(ClockStatus::Synchronized));
-/// assert!(!can_trust(ClockStatus::Disrupted));
-/// ```
 #[repr(i32)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ClockStatus {
@@ -671,7 +654,7 @@ impl ClockErrorBoundV3 {
             }
         };
 
-        Ok(TimeWindow::new(earliest, latest, clock_status))
+        Ok(TimeWindow::new(earliest, latest, clock_status.into()))
     }
 
     /// Compute `now()`, and also return the counter value it was computed at.
@@ -835,7 +818,7 @@ mod t_lib {
         assert_eq!(result.latest().tv_sec(), 3); // approximately
 
         // Status should still be Synchronized (within grace period)
-        assert_eq!(result.clock_status(), ClockStatus::Synchronized);
+        assert_eq!(result.clock_status(), crate::ClockStatus::Synchronized);
     }
 
     /// Assert that `as_of_counter()` returns the counter value a V3 layout was built with.
@@ -949,7 +932,7 @@ mod t_lib {
             .expect("Should succeed");
         assert_eq!(
             time_window.clock_status(),
-            expected,
+            crate::ClockStatus::from(expected),
             "published {published:?}, {seconds_after_sync} s after the sync"
         );
     }

@@ -298,7 +298,7 @@ mod test {
             .period_err(40e-9)
             .max_drift_ppb(15_000)
             .disruption_marker(DISRUPTION_MARKER)
-            .clock_status(clock_status)
+            .clock_status(clock_status.into())
             .clock_disruption_support_enabled(clock_disruption_support_enabled)
             .build(ClockErrorBoundLayoutVersion::V3);
         writer.write(&ceb);

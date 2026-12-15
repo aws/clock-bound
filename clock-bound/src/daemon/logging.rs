@@ -238,6 +238,12 @@ impl Serialize for ClockStatusName {
 
 impl From<ClockStatus> for ClockStatusName {
     fn from(status: ClockStatus) -> Self {
+        Self::from(crate::ClockStatus::from(status))
+    }
+}
+impl From<crate::ClockStatus> for ClockStatusName {
+    fn from(status: crate::ClockStatus) -> Self {
+        use crate::ClockStatus;
         match status {
             ClockStatus::Unknown => Self::Unknown,
             ClockStatus::Synchronized => Self::Synchronized,
