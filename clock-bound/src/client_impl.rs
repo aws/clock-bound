@@ -1,5 +1,4 @@
-//! A client library to communicate with ClockBound daemon. This client library is written in pure Rust.
-//!
+//! The [`Client`] and the [`TimeWindow`] it returns.
 use crate::error::{NowError, OpenError, Segment};
 pub use crate::shm::ClockStatus;
 use crate::shm::SHM_DEFAULT_PATH;
@@ -11,55 +10,115 @@ use nix::sys::time::TimeSpec;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-/// The ClockBound Client
+/// A client for the ClockBound daemon.
 ///
-/// Use it to return current time, the clock error bound and clock status associated with it.
+/// A `Client` reads the shared memory segment written by the ClockBound daemon, and, when the
+/// daemon has clock disruption support enabled, the VMClock segment. [`Client::now`] returns the
+/// current time as a [`TimeWindow`]: an interval that contains true time, and the [`ClockStatus`]
+/// that says whether the interval can be trusted.
+///
+/// Opening a client maps the segments, so create one client and reuse it rather than opening a
+/// new one for every read. Reading the time takes `&mut self` to enable a short-circuit optimization
+/// for an unchanged shared memory segment. To read from several threads,
+/// create one `Client` per thread.
+///
+/// The ClockBound daemon must be running. See the [crate documentation](crate) for the guarantee
+/// the window provides.
+///
+/// # Examples
+///
+/// ```no_run
+/// use clock_bound::{Client, ClockStatus};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let mut client = Client::new()?;
+/// let window = client.now()?;
+///
+/// if matches!(window.clock_status(), ClockStatus::Synchronized | ClockStatus::FreeRunning) {
+///     println!("earliest: {:?}", window.earliest());
+///     println!("latest:   {:?}", window.latest());
+/// }
+/// # Ok(())
+/// # }
+/// ```
 pub struct Client {
     clockbound_shm: ClockBoundSHM,
     vmclock_shm: VMClockSHM,
 }
 
 impl Client {
-    /// Creates and returns a new [`Client`].
+    /// Creates a [`Client`] that reads the shared memory segments at their default paths.
     ///
-    /// The client accesses two shared memory segments. One written to by the ClockBound daemon.
-    /// The second one by the VMClock device (if available).
-    ///
-    /// Use default paths to the two shared memory segments.
+    /// The client accesses two shared memory segments: one written by the ClockBound daemon, at
+    /// [`SHM_DEFAULT_PATH`](crate::SHM_DEFAULT_PATH), and one exposed by the VMClock device, at
+    /// [`VMCLOCK_DEFAULT_PATH`](crate::VMCLOCK_DEFAULT_PATH). The VMClock segment is only opened
+    /// if the daemon has clock disruption support enabled.
     ///
     /// # Errors
-    /// Returns [`OpenError`] if the shared memory segments cannot be open or accessed.
+    /// Returns [`OpenError`] if the shared memory segments cannot be opened or accessed. The error
+    /// kind is
+    /// [`SegmentNotInitialized`](crate::OpenErrorKind::SegmentNotInitialized) if the ClockBound
+    /// daemon is not running or has not initialized its segment yet.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use clock_bound::Client;
+    ///
+    /// # fn main() -> Result<(), clock_bound::OpenError> {
+    /// let mut client = Client::new()?;
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn new() -> Result<Client, OpenError> {
         Self::new_with_path(SHM_DEFAULT_PATH)
     }
 
-    /// Creates and returns a new [`Client`].
+    /// Creates a [`Client`] that reads the ClockBound daemon segment at `clockbound_shm_path`.
     ///
-    /// The client accesses two shared memory segments. One written to by the ClockBound daemon.
-    /// The second one by the VMClock device (if available).
-    ///
-    /// Specify the path to the VMClock device shared memory segment.
-    /// Use the default paths to the ClockBound daemon shared memory segment.
+    /// The VMClock segment is read from its default path,
+    /// [`VMCLOCK_DEFAULT_PATH`](crate::VMCLOCK_DEFAULT_PATH). Use [`Client::new_with_paths`] to
+    /// change both.
     ///
     /// # Errors
-    /// Returns [`OpenError`] if the shared memory segments cannot be open or accessed.
+    /// Returns [`OpenError`] if the shared memory segments cannot be opened or accessed. See
+    /// [`Client::new`].
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use clock_bound::Client;
+    ///
+    /// # fn main() -> Result<(), clock_bound::OpenError> {
+    /// let mut client = Client::new_with_path("/var/run/clockbound/shm1")?;
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn new_with_path(clockbound_shm_path: &str) -> Result<Client, OpenError> {
         Self::new_with_paths(clockbound_shm_path, VMCLOCK_DEFAULT_PATH)
     }
 
-    /// Creates and returns a new [`Client`].
+    /// Creates a [`Client`] that reads the segments at the given paths.
     ///
-    /// The client accesses two shared memory segments. One written to by the ClockBound daemon.
-    /// The second one by the VMClock device (if available).
-    ///
-    /// Explicitly specifies the paths to the two shared memory segments.
+    /// `vmclock_shm_path` is only opened if the daemon has clock disruption support enabled.
     ///
     /// # Errors
-    /// Returns [`OpenError`] if the shared memory segments cannot be open or accessed. This
+    /// Returns [`OpenError`] if the shared memory segments cannot be opened or accessed. This
     /// includes the ClockBound daemon being in the middle of updating or re-initializing its
     /// segment, reported as
     /// [`OpenErrorKind::SegmentNotInitialized`](crate::OpenErrorKind::SegmentNotInitialized):
     /// retrying later is expected to succeed.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use clock_bound::Client;
+    ///
+    /// # fn main() -> Result<(), clock_bound::OpenError> {
+    /// let mut client = Client::new_with_paths("/var/run/clockbound/shm1", "/dev/vmclock0")?;
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn new_with_paths(
         clockbound_shm_path: &str,
         vmclock_shm_path: &str,
@@ -82,18 +141,39 @@ impl Client {
         })
     }
 
-    /// Read the current time, but with a bound on accuracy and a status.
+    /// Reads the current time with a bound on its error, and the status of the clock.
     ///
-    /// Returns a pair of (earliest, latest) timespec between which current time exists. The
-    /// interval width is twice the clock error bound (ceb) such that:
-    ///   (earliest, latest) = ((now - ceb), (now + ceb))
-    ///
-    /// The function also returns a clock status to assert that the clock is being synchronized, or
-    /// free-running, or ...
+    /// The [`ClockStatus`] in the window says whether it can be trusted. If the VMClock reports a
+    /// disruption that the daemon has not recovered from, the status is
+    /// [`Disrupted`](ClockStatus::Disrupted). If the daemon stopped updating its segment, the
+    /// status degrades to [`FreeRunning`](ClockStatus::FreeRunning) and then
+    /// [`Unknown`](ClockStatus::Unknown). Always check the status.
     ///
     /// # Errors
     /// Returns [`NowError`] if a consistent snapshot of the shared memory segments cannot be
-    /// read, or if their content cannot be used.
+    /// read, or if their content cannot be used. See [`NowErrorKind`](crate::NowErrorKind) for
+    /// handling information.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use clock_bound::{Client, ClockStatus};
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut client = Client::new()?;
+    /// let window = client.now()?;
+    ///
+    /// match window.clock_status() {
+    ///     ClockStatus::Synchronized | ClockStatus::FreeRunning => {
+    ///         // true time is in `window.earliest()..=window.latest()`
+    ///     }
+    ///     ClockStatus::Unknown | ClockStatus::Disrupted => {
+    ///         // do not rely on the window
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn now(&mut self) -> Result<TimeWindow, NowError> {
         // The very first thing to do is to read from the ClockBound shared memory segment, take a
         // snapshot to obtain the clock parameters and bound on error, and create a timestamp.
@@ -187,13 +267,58 @@ enum VMClockSupportMismatch {
     DaemonDisabled,
 }
 
-/// The 2 timestamps which define true time
+/// An interval that contains true time, and the status of the clock it was read from.
 ///
-/// True time lies between [`earliest`](TimeWindow::earliest) and [`latest`](TimeWindow::latest)
-/// when the [`ClockStatus`] is [`Synchronized`](ClockStatus::Synchronized) or
-/// [`FreeRunning`](ClockStatus::FreeRunning)
+/// True time lies between `earliest` and `latest` when the [`ClockStatus`]
+/// is [`Synchronized`](ClockStatus::Synchronized) or [`FreeRunning`](ClockStatus::FreeRunning).
+/// With any other status the interval carries no guarantee.
 ///
-/// This is the output of the [`Client::now()`] function.
+/// This is the output of [`Client::now`]. The times are [`nix`] [`TimeSpec`] values, in UTC
+///
+/// # Examples
+///
+/// The width of the window is twice the clock error bound:
+///
+/// ```no_run
+/// use clock_bound::Client;
+/// use clock_bound::nix::sys::time::TimeValLike;
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let mut client = Client::new()?;
+/// let window = client.now()?;
+///
+/// let width = window.latest() - window.earliest();
+/// println!("the clock error bound is {} ns", width.num_nanoseconds() / 2);
+/// # Ok(())
+/// # }
+/// ```
+///
+/// Two events are certainly ordered when their windows do not overlap:
+///
+/// ```no_run
+/// # fn receive_time_window_from_other_host() -> clock_bound::TimeWindow {
+/// #   let mut client = clock_bound::Client::new().unwrap();
+/// #   client.now().unwrap()
+/// # }
+/// use clock_bound::Client;
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let mut client = Client::new()?;
+/// let local_event = client.now()?;
+/// let remote_event = receive_time_window_from_other_host();
+///
+/// if local_event.latest() < remote_event.earliest() {
+///     println!("`local_event` certainly happened before `remote_event`");
+/// } else if remote_event.latest() < local_event.earliest() {
+///     println!("`remote_event` certainly happened before `local_event`");
+/// } else {
+///     // true time may be anywhere in the overlap
+///     println!("the order of these two events is unknown");
+/// }
+/// # Ok(())
+/// # }
+///
+/// ```
 #[derive(PartialEq, Eq, Clone, Debug)]
 pub struct TimeWindow {
     earliest: TimeSpec,
@@ -211,19 +336,19 @@ impl TimeWindow {
         }
     }
 
-    /// The earliest time that true time lies in
+    /// The earliest time that true time can be.
     #[must_use]
     pub fn earliest(&self) -> TimeSpec {
         self.earliest
     }
 
-    /// The latest time that true time lies in
+    /// The latest time that true time can be.
     #[must_use]
     pub fn latest(&self) -> TimeSpec {
         self.latest
     }
 
-    /// The clock status
+    /// The status of the clock, which indicates whether the window can be trusted.
     #[must_use]
     pub fn clock_status(&self) -> ClockStatus {
         self.clock_status

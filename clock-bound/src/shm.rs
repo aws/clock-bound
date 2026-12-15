@@ -35,6 +35,10 @@ use crate::TimeWindow;
 #[cfg(any(test, feature = "daemon"))]
 pub const CLOCKBOUND_SHM_DEFAULT_PATH_V0: &str = "/var/run/clockbound/shm0";
 pub const CLOCKBOUND_SHM_DEFAULT_PATH_V1: &str = "/var/run/clockbound/shm1";
+/// The default path of the shared memory segment written by the ClockBound daemon.
+///
+/// [`Client::new`](crate::Client::new) opens this path. The daemon must be running for the file to
+/// exist.
 pub const SHM_DEFAULT_PATH: &str = CLOCKBOUND_SHM_DEFAULT_PATH_V1;
 
 const FREE_RUNNING_GRACE_PERIOD: TimeSpec = TimeSpec::new(60, 0);
@@ -269,28 +273,54 @@ impl fmt::Display for ShmError {
 
 impl Error for ShmError {}
 
-/// Definition of mutually exclusive clock status exposed to the reader.
+/// The status of the clock, which says whether a [`TimeWindow`] can be trusted.
 ///
-/// Note the data layout is explicitly set to i32. This enum is a field of the ClockBound shared
-/// memory segment, and its representation *may* be different for C code compiled with specific
-/// flags. Making it explicit removes this risk and ambiguity.
+/// The statuses are mutually exclusive. A [`TimeWindow`] only contains true time when the status
+/// is [`Synchronized`](ClockStatus::Synchronized) or [`FreeRunning`](ClockStatus::FreeRunning).
+/// Check the status on every read, with a `match` that handles every variant.
+///
+/// The enum is `repr(i32)`: it is a field of the ClockBound shared memory segment, and an explicit
+/// representation keeps the layout the same for C code compiled with specific flags.
+///
+/// # Examples
+///
+/// ```
+/// use clock_bound::ClockStatus;
+///
+/// fn can_trust(status: ClockStatus) -> bool {
+///     match status {
+///         ClockStatus::Synchronized | ClockStatus::FreeRunning => true,
+///         ClockStatus::Unknown | ClockStatus::Disrupted => false,
+///     }
+/// }
+///
+/// assert!(can_trust(ClockStatus::Synchronized));
+/// assert!(!can_trust(ClockStatus::Disrupted));
+/// ```
 #[repr(i32)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ClockStatus {
     /// The status of the clock is unknown.
-    /// In this clock status, error-bounded timestamps should not be trusted.
+    ///
+    /// Error-bounded timestamps should not be trusted. This is also reported when the daemon has
+    /// not updated its segment for longer than the validity horizon it publishes.
     Unknown = 0,
 
     /// The clock is kept accurate by the synchronization daemon.
-    /// In this clock status, error-bounded timestamps can be trusted.
+    ///
+    /// Error-bounded timestamps can be trusted.
     Synchronized = 1,
 
     /// The clock is free running and not updated by the synchronization daemon.
-    /// In this clock status, error-bounded timestamps can be trusted.
+    ///
+    /// Error-bounded timestamps can be trusted. The bound grows with time to cover the drift of
+    /// the oscillator.
     FreeRunning = 2,
 
     /// The clock has been disrupted and the accuracy of time cannot be bounded.
-    /// In this clock status, error-bounded timestamps should not be trusted.
+    ///
+    /// Error-bounded timestamps should not be trusted. This happens when the VMClock reports an
+    /// event such as a live migration that the daemon has not recovered from yet.
     Disrupted = 3,
 }
 

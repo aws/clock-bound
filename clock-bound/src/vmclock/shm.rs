@@ -11,6 +11,11 @@ use std::sync::atomic;
 use crate::shm::{ShmError, syserror};
 use tracing::{debug, error};
 
+/// The default path of the VMClock device shared memory segment.
+///
+/// The client reads it to detect clock disruptions, such as VM pauses or live migrations, when the
+/// ClockBound daemon has clock disruption support enabled. See the
+/// [platform requirements](crate#platform-requirements).
 pub const VMCLOCK_DEFAULT_PATH: &str = "/dev/vmclock0";
 
 /// The magic number that identifies a VMClock shared memory segment.

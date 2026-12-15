@@ -26,10 +26,15 @@ pub use segment_version_not_supported::SegmentVersionNotSupported;
 pub use syscall::Syscall;
 
 /// What went wrong when opening a [`Client`](crate::Client).
+///
+/// Returned by [`OpenError::kind`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum OpenErrorKind {
     /// A system call failed while opening, reading or mapping a shared memory segment.
+    ///
+    /// [`OpenError::errno`] returns the error number, for example `EACCES` when the process cannot
+    /// read the segment.
     Syscall,
     /// The shared memory segment is not initialized.
     ///
@@ -49,6 +54,24 @@ pub enum OpenErrorKind {
 }
 
 /// Error returned when opening a [`Client`](crate::Client).
+///
+/// The error is opaque. Call [`kind`](OpenError::kind) to tell failures apart, and use the
+/// [`Display`](std::fmt::Display) message and the [`source`](std::error::Error::source) chain for
+/// the details, which are meant for logs rather than for matching.
+///
+/// # Examples
+///
+/// ```no_run
+/// use clock_bound::{Client, OpenErrorKind};
+///
+/// match Client::new() {
+///     Ok(_client) => {}
+///     Err(error) if error.kind() == OpenErrorKind::SegmentNotInitialized => {
+///         eprintln!("the daemon is not ready, retry later: {error}");
+///     }
+///     Err(error) => eprintln!("cannot open ClockBound: {error}"),
+/// }
+/// ```
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
 pub struct OpenError(OpenErrorRepr);
@@ -67,6 +90,8 @@ impl OpenError {
     }
 
     /// The errno of the failed system call, if the failure is a system call error.
+    ///
+    /// Returns `None` unless [`kind`](OpenError::kind) is [`OpenErrorKind::Syscall`].
     pub fn errno(&self) -> Option<i32> {
         match &self.0 {
             OpenErrorRepr::Syscall(error) => Some(error.errno().0),
@@ -170,6 +195,8 @@ impl OpenError {
 }
 
 /// What went wrong in [`Client::now`](crate::Client::now).
+///
+/// Returned by [`NowError::kind`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum NowErrorKind {
@@ -191,6 +218,28 @@ pub enum NowErrorKind {
 }
 
 /// Error returned by [`Client::now`](crate::Client::now).
+///
+/// The error is opaque. Call [`kind`](NowError::kind) to tell failures apart, and use the
+/// [`Display`](std::fmt::Display) message and the [`source`](std::error::Error::source) chain for
+/// the details, which are meant for logs rather than for matching.
+///
+/// # Examples
+///
+/// ```no_run
+/// use clock_bound::{Client, NowErrorKind};
+///
+/// # fn main() -> Result<(), clock_bound::OpenError> {
+/// let mut client = Client::new()?;
+/// match client.now() {
+///     Ok(window) => println!("{:?}", window.clock_status()),
+///     Err(error) if error.kind() == NowErrorKind::SegmentContended => {
+///         // the daemon was busy updating the segment, try again
+///     }
+///     Err(error) => eprintln!("cannot read the time: {error}"),
+/// }
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
 pub struct NowError(NowErrorRepr);
